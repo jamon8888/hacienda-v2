@@ -1,6 +1,7 @@
 //! haven.toml configuration model (PRD appendix A).
 
 use std::path::{Path, PathBuf};
+use std::{ffi::OsString, fs};
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,10 @@ pub struct HavenConfig {
     pub server: ServerConfig,
     #[serde(default)]
     pub workspace: WorkspaceConfig,
+    /// Optional clean working tree exposed to the coding agent. It must be
+    /// physically separate from the trusted source and its `.haven` vault.
+    #[serde(default)]
+    pub mirror: MirrorConfig,
     /// Opaque matter identity. When set, its placeholder namespace is
     /// persisted and nonce-scoped; when absent the default matter keeps the
     /// legacy `<Name_0>` token format.
@@ -142,6 +147,13 @@ pub struct ServerConfig {
 pub struct WorkspaceConfig {
     #[serde(default = "default_root")]
     pub root: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct MirrorConfig {
+    /// Separate output directory for agent-visible, pseudonymized files.
+    #[serde(default)]
+    pub root: Option<PathBuf>,
 }
 
 /// Matter identity for placeholder scoping (R24). The id is opaque and never
@@ -341,6 +353,85 @@ impl HavenConfig {
                 )));
             }
         }
+        if let Some(mirror) = &self.mirror.root {
+            validate_mirror_root(&self.workspace.root, mirror)?;
+        }
         Ok(())
     }
+}
+
+fn normalized_future_path(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut existing = absolute.as_path();
+    let mut suffix: Vec<OsString> = Vec::new();
+    while !existing.exists() {
+        let name = existing.file_name().ok_or_else(|| {
+            HavenError::Config(format!("cannot resolve configured path {}", path.display()))
+        })?;
+        suffix.push(name.to_os_string());
+        existing = existing.parent().ok_or_else(|| {
+            HavenError::Config(format!("cannot resolve configured path {}", path.display()))
+        })?;
+    }
+    let mut resolved = fs::canonicalize(existing)?;
+    for component in suffix.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
+}
+
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn reject_symlink_tree(root: &Path) -> Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_type().is_symlink() {
+                return Err(HavenError::Config(format!(
+                    "mirror contains a symbolic link and may expose trusted files: {}",
+                    path.display()
+                )));
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse mirror paths that overlap originals/vault material or resolve
+/// through an existing symlink. The source root contains the current vault
+/// at `.haven`, so disjointness protects originals, manifests, keys and logs.
+pub fn validate_mirror_root(source_root: &Path, mirror_root: &Path) -> Result<()> {
+    if let Ok(metadata) = fs::symlink_metadata(mirror_root) {
+        if metadata.file_type().is_symlink() {
+            return Err(HavenError::Config(
+                "mirror root must not be a symbolic link".into(),
+            ));
+        }
+    }
+    let source = normalized_future_path(source_root)?;
+    let mirror = normalized_future_path(mirror_root)?;
+    if overlaps(&source, &mirror) {
+        return Err(HavenError::Config(
+            "mirror root must be separate from the trusted source tree and its .haven vault".into(),
+        ));
+    }
+    if mirror.exists() {
+        reject_symlink_tree(&mirror)?;
+    }
+    Ok(())
 }
