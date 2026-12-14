@@ -72,6 +72,8 @@ pub enum Recognizer {
     RulePack(String),
     GliNER(String),
     Nym,
+    LexiconCandidate(String),
+    LexiconConfirmed(String),
     Manual,
 }
 
