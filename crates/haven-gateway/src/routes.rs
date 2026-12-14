@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,6 +16,7 @@ use haven_common::error::HavenError;
 use haven_common::model::EntityKind;
 use haven_pipeline::orchestrator::lock;
 use haven_vault::audit::AuditRecord;
+use haven_vault::{LexiconEntry, LexiconSnapshot, LexiconStatus};
 
 use crate::state::Shared;
 
@@ -58,7 +59,11 @@ async fn auth(State(state): State<Shared>, req: Request, next: Next) -> Response
         .map(|v| v == expected)
         .unwrap_or(false);
     if !ok {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        )
+            .into_response();
     }
     next.run(req).await
 }
@@ -77,8 +82,108 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/ask", post(ask))
         .route("/v1/facts", get(list_facts))
         .route("/v1/audit", get(audit_tail))
+        .route("/v1/lexicon", get(lexicon_list).post(lexicon_create))
+        .route(
+            "/v1/lexicon/{id}",
+            put(lexicon_update).delete(lexicon_delete),
+        )
+        .route("/v1/lexicon/{id}/confirm", post(lexicon_confirm))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct LexiconReq {
+    kind: String,
+    role: String,
+    canonical: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+}
+
+async fn lexicon_list(State(st): State<Shared>) -> Result<Json<LexiconSnapshot>, ApiError> {
+    Ok(Json(st.lexicon.snapshot()?))
+}
+
+async fn lexicon_create(
+    State(st): State<Shared>,
+    Json(req): Json<LexiconReq>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let kind = parse_lexicon_kind(&req.kind)?;
+    let entry = st
+        .lexicon
+        .create_candidate(kind, req.role, req.canonical, req.aliases)?;
+    audit_lexicon(&st, "lexicon_candidate_created", &entry)?;
+    Ok((StatusCode::CREATED, Json(json!({"entry": entry}))))
+}
+
+async fn lexicon_update(
+    State(st): State<Shared>,
+    Path(id): Path<String>,
+    Json(req): Json<LexiconReq>,
+) -> Result<Json<Value>, ApiError> {
+    let kind = parse_lexicon_kind(&req.kind)?;
+    let entry = st
+        .lexicon
+        .update_candidate(&id, kind, req.role, req.canonical, req.aliases)?;
+    audit_lexicon(&st, "lexicon_candidate_updated", &entry)?;
+    Ok(Json(json!({"entry": entry})))
+}
+
+async fn lexicon_confirm(
+    State(st): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let entry = st.lexicon.confirm(&id)?;
+    audit_lexicon(&st, "lexicon_entry_confirmed", &entry)?;
+    Ok(Json(json!({"entry": entry})))
+}
+
+async fn lexicon_delete(
+    State(st): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    st.lexicon.remove(&id)?;
+    let mut audit = st
+        .pipeline
+        .audit
+        .lock()
+        .map_err(|_| HavenError::Config("audit lock poisoned".into()))?;
+    audit.append(
+        "steward",
+        "lexicon_entry_removed",
+        None,
+        &json!({"entry_id": id}),
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn parse_lexicon_kind(value: &str) -> Result<EntityKind, HavenError> {
+    EntityKind::parse(value)
+        .ok_or_else(|| HavenError::Config(format!("unknown entity kind '{value}'")))
+}
+
+fn audit_lexicon(st: &Shared, action: &str, entry: &LexiconEntry) -> Result<(), HavenError> {
+    let mut audit = st
+        .pipeline
+        .audit
+        .lock()
+        .map_err(|_| HavenError::Config("audit lock poisoned".into()))?;
+    let status = match entry.status {
+        LexiconStatus::Candidate => "candidate",
+        LexiconStatus::Confirmed => "confirmed",
+    };
+    audit.append(
+        "steward",
+        action,
+        None,
+        &json!({
+            "entry_id": entry.id,
+            "status": status,
+            "alias_count": entry.aliases.len(),
+        }),
+    )?;
+    Ok(())
 }
 
 /// The review UI shell: a single self-contained HTML file (inline CSS/JS,
@@ -122,12 +227,20 @@ struct ScanReq {
 
 async fn scan(State(st): State<Shared>, Json(req): Json<ScanReq>) -> Result<Json<Value>, ApiError> {
     let dir = req.path.as_ref().map(std::path::PathBuf::from);
-    let documents = st.pipeline.ingest_dir(dir.as_deref())?;
-    Ok(Json(json!({ "scanned": documents.len(), "documents": documents })))
+    let mut documents = st.pipeline.ingest_dir(dir.as_deref())?;
+    for document in &mut documents {
+        document.path = st.lexicon.sanitize_path(&document.path);
+    }
+    Ok(Json(
+        json!({ "scanned": documents.len(), "documents": documents }),
+    ))
 }
 
 async fn documents(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let documents = st.pipeline.store.list()?;
+    let mut documents = st.pipeline.store.list()?;
+    for document in &mut documents {
+        document.path = st.lexicon.sanitize_path(&document.path);
+    }
     Ok(Json(json!({ "documents": documents })))
 }
 
@@ -259,7 +372,9 @@ async fn restore(
             Ok(Json(json!({ "kinds": kinds })))
         }
         RestoreMode::Full => {
-            let map = st.pipeline.restore(surface, &req.doc_id, req.version, &req.placeholders)?;
+            let map = st
+                .pipeline
+                .restore(surface, &req.doc_id, req.version, &req.placeholders)?;
             Ok(Json(json!({ "restored": map })))
         }
     }
@@ -334,10 +449,7 @@ fn default_ask_k() -> usize {
 /// (`search.answers_url`) answers ONLY from them or abstains. Every
 /// failure degrades to `UNKNOWN` - never an error page, never a guess,
 /// never an egress. Audit stores the question length only.
-async fn ask(
-    State(st): State<Shared>,
-    Json(req): Json<AskReq>,
-) -> Result<Json<Value>, ApiError> {
+async fn ask(State(st): State<Shared>, Json(req): Json<AskReq>) -> Result<Json<Value>, ApiError> {
     let (facts, retrieval_note) = match st
         .search
         .search(&st.http, &st.config.search, &req.question, req.k)
@@ -348,9 +460,7 @@ async fn ask(
     };
     let answer =
         haven_pipeline::facts::answer(&st.http, &st.config.search, &req.question, &facts).await;
-    let reason = answer
-        .reason
-        .or(retrieval_note);
+    let reason = answer.reason.or(retrieval_note);
     lock(&st.pipeline.audit).append(
         "user",
         "ask",
@@ -410,7 +520,10 @@ async fn list_facts(
     State(st): State<Shared>,
     Query(q): Query<FactsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let (total, facts) = st.pipeline.facts.list(q.offset.unwrap_or(0), q.limit.unwrap_or(100));
+    let (total, facts) = st
+        .pipeline
+        .facts
+        .list(q.offset.unwrap_or(0), q.limit.unwrap_or(100));
     lock(&st.pipeline.audit).append(
         "user",
         "facts_list",

@@ -16,11 +16,12 @@ use tracing::warn;
 use haven_common::config::{DetectionEngine, ExtractionEngine, HavenConfig};
 use haven_common::error::{HavenError, Result};
 use haven_pipeline::store::{Extractor, TextExtractor};
-use haven_pipeline::{Detector, DocumentStore, Pipeline};
+use haven_pipeline::{Detector, DocumentStore, LexiconDetector, Pipeline};
 use haven_vault::audit::AuditLog;
 use haven_vault::crypto::{Cipher, PlainCipher, XChaChaCipher};
 use haven_vault::manifest::ManifestStore;
 use haven_vault::namespace::NamespaceStore;
+use haven_vault::LexiconStore;
 
 use state::{build_searcher, AppState, Shared};
 
@@ -75,7 +76,7 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
     // + neural ensemble activates with the GLiNER ONNX backend, which needs
     // both a model directory and the `gliner` cargo feature - otherwise the
     // assembly refuses rather than degrading silently.
-    let detector: Arc<dyn Detector> = match config.detection.engine {
+    let base_detector: Arc<dyn Detector> = match config.detection.engine {
         DetectionEngine::Rules => Arc::new(haven_pipeline::RulePacks::new()?),
         DetectionEngine::Gliner => {
             let model_dir = config.detection.model_path.as_deref().ok_or_else(|| {
@@ -105,6 +106,13 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
             }
         }
     };
+    let lexicon = Arc::new(LexiconStore::open(
+        &root.join(".haven").join("lexicon"),
+        &matter,
+        cipher(),
+    )?);
+    let detector: Arc<dyn Detector> =
+        Arc::new(LexiconDetector::new(base_detector, lexicon.clone()));
 
     // Extraction engine (xberg seam): the in-tree text engine ships
     // always; the real engine (kreuzberg 4.10.x) arrives behind the
@@ -178,6 +186,7 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
             token: token.clone(),
             http,
             pipeline,
+            lexicon,
             search,
         }),
         token,

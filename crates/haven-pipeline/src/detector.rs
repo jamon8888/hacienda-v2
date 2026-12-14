@@ -9,6 +9,7 @@ use regex::Regex;
 
 use haven_common::model::{Detection, EntityKind, Recognizer};
 use haven_common::error::{HavenError, Result};
+use haven_vault::LexiconStore;
 
 pub trait Detector: Send + Sync {
     fn detect(&self, text: &str) -> Vec<Detection>;
@@ -144,6 +145,32 @@ impl Detector for EnsembleDetector {
 
     fn name(&self) -> &'static str {
         "ensemble(rules+gliner)"
+    }
+}
+
+/// Adds the current matter's live steward lexicon to the automatic detector
+/// stack. The store is read for every call so steward changes immediately
+/// affect request scanning without restarting the gateway.
+pub struct LexiconDetector {
+    base: std::sync::Arc<dyn Detector>,
+    lexicon: std::sync::Arc<LexiconStore>,
+}
+
+impl LexiconDetector {
+    pub fn new(base: std::sync::Arc<dyn Detector>, lexicon: std::sync::Arc<LexiconStore>) -> Self {
+        Self { base, lexicon }
+    }
+}
+
+impl Detector for LexiconDetector {
+    fn detect(&self, text: &str) -> Vec<Detection> {
+        let mut detections = self.base.detect(text);
+        detections.extend(self.lexicon.detect(text));
+        detections
+    }
+
+    fn name(&self) -> &'static str {
+        "lexicon+base"
     }
 }
 

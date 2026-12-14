@@ -34,7 +34,8 @@ pub mod xberg;
 pub mod xerj;
 
 pub use detector::{
-    iban_valid, resolve_with_manual_priority, Detector, EnsembleDetector, RulePacks,
+    iban_valid, resolve_with_manual_priority, Detector, EnsembleDetector, LexiconDetector,
+    RulePacks,
 };
 pub use facts::{AnswerStatus, Fact, FactStore};
 pub use gliner::{GlinerDetector, GlinerSpan, SpanSource};

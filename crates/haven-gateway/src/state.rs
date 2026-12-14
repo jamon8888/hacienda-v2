@@ -7,6 +7,7 @@ use haven_common::config::{HavenConfig, SearchBackend, SearchConfig};
 use haven_common::error::{HavenError, Result};
 use haven_pipeline::qwen::QwenIndex;
 use haven_pipeline::Pipeline;
+use haven_vault::LexiconStore;
 use serde_json::Value;
 
 pub struct AppState {
@@ -16,6 +17,8 @@ pub struct AppState {
     pub token: String,
     pub http: reqwest::Client,
     pub pipeline: Arc<Pipeline>,
+    /// Matter-scoped encrypted steward vocabulary shared with the detector.
+    pub lexicon: Arc<LexiconStore>,
     /// Search reader: local Qwen GGUF index, legacy sidecar, or none.
     pub search: Searcher,
 }
