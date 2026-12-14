@@ -233,18 +233,18 @@ fn tokenize_responses_item(
     let object = item
         .as_object_mut()
         .ok_or_else(|| HavenError::PolicyDenied("unsupported Responses input item".into()))?;
+    // The Responses API accepts message objects with only `role` and
+    // `content`; `type: "message"` is optional in this shorthand form.
+    if !object.contains_key("type") && object.contains_key("role") {
+        return tokenize_responses_message(object, detector, ns, entries);
+    }
     let item_type = object
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| HavenError::PolicyDenied("untyped Responses input item".into()))?;
 
     match item_type {
-        "message" => {
-            let content = object.get_mut("content").ok_or_else(|| {
-                HavenError::PolicyDenied("Responses message has no content".into())
-            })?;
-            tokenize_responses_content(content, detector, ns, entries)?;
-        }
+        "message" => tokenize_responses_message(object, detector, ns, entries)?,
         "function_call_output" => {
             let output = object.get_mut("output").ok_or_else(|| {
                 HavenError::PolicyDenied("Responses function output is missing".into())
@@ -267,6 +267,25 @@ fn tokenize_responses_item(
         }
     }
     Ok(())
+}
+
+fn tokenize_responses_message(
+    object: &mut serde_json::Map<String, Value>,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let role = object
+        .get("role")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HavenError::PolicyDenied("Responses message has no valid role".into()))?;
+    if !matches!(role, "system" | "developer" | "user" | "assistant") {
+        return Err(HavenError::PolicyDenied("unsupported Responses message role".into()).into());
+    }
+    let content = object
+        .get_mut("content")
+        .ok_or_else(|| HavenError::PolicyDenied("Responses message has no content".into()))?;
+    tokenize_responses_content(content, detector, ns, entries)
 }
 
 fn tokenize_responses_content(
