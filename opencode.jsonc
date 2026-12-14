@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "xerj": {
+        "type": "local",
+        "command": ["/Users/macbook/.local/bin/xerj", "mcp", "--url", "http://127.0.0.1:9200", "--no-autostart", "--disable-feedback"],
+        "environment": {
+          "XERJ_DISABLE_FEEDBACK": "true"
+        }
+      },
+      "openaiDeveloperDocs": {
+        "type": "remote",
+        "url": "https://developers.openai.com/mcp"
+      }
+    }
+  }
+}

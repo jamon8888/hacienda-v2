@@ -1,9 +1,13 @@
 # HAVEN — M1 + M2 (local Qwen search reader)
 
-Companion implementation of the **HAVEN Product Requirements Document** (see
-`HAVEN_PRD.pdf`): a local-first gateway that lets coding agents (Claude Code,
-Codex) work on regulated folders without raw PII ever reaching a model
-provider. Milestone status: **M1 complete** (pipeline core, vault, gateway),
+This repository is the starting prototype for **Hacienda v2**. The new
+[implementation spec](docs/specs/hacienda-v2.md) and
+[delivery plan](docs/plans/hacienda-v2-roadmap.md) describe the target; the
+status below describes the existing prototype and does not establish the v2
+security guarantees.
+
+The current implementation is a local-first gateway intended to let coding
+agents work on regulated folders. Milestone status: **M1 complete** (pipeline core, vault, gateway),
 **M2 well advanced**: `/v1/search` + loopback guard + launch wrappers — with a
 **registered PRD deviation**: the search reader is a **local Qwen GGUF
 embedding index** (replaces the xerj sidecar, which stays available as
@@ -305,6 +309,26 @@ cargo test --workspace
   prompt that only numbered clean facts + the question reach the model,
   and evidence carries fact ids and placeholder-only text
 - proxy JSON walk: nested content blocks tokenized and restored
+
+## Coding agents
+
+Start Codex from the repository root so it loads `AGENTS.md` and the project
+`.codex/config.toml` from a trusted checkout. The repository skill
+`$haven-change` is available for Rust and gateway UI changes. XERJ is already
+configured globally for source search; the project config adds OpenAI's
+read-only documentation MCP server for Codex and OpenAI integration questions.
+
+OpenCode uses the same `AGENTS.md` and `.agents/skills/haven-change/SKILL.md`.
+Its project `opencode.jsonc` connects to the local XERJ node and the same
+read-only documentation server. Start either agent from this repository root.
+The project also includes 27 maintained engineering and productivity skills
+from mattpocock/skills; see `THIRD_PARTY.md` for the pinned source and license.
+
+Run `./scripts/agent-check.sh quick` for formatting and a workspace check, or
+`./scripts/agent-check.sh full` for formatting, Clippy, and the standard tests.
+`PLANS.md` is a short template for work that spans crates or security
+boundaries. Start a new Codex session after changing agent guidance or skills
+so their discovery metadata is refreshed.
 
 ## Bench (measured, not estimated)
 

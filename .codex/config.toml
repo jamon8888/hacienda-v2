@@ -1,0 +1,4 @@
+# This repository uses the globally configured local XERJ MCP server.
+# OpenAI's read-only docs server helps with Codex and OpenAI integration work.
+[mcp_servers.openaiDeveloperDocs]
+url = "https://developers.openai.com/mcp"
