@@ -7,8 +7,8 @@
 
 use regex::Regex;
 
-use haven_common::model::{Detection, EntityKind, Recognizer};
 use haven_common::error::{HavenError, Result};
+use haven_common::model::{Detection, EntityKind, Recognizer};
 
 pub trait Detector: Send + Sync {
     fn detect(&self, text: &str) -> Vec<Detection>;
@@ -27,10 +27,7 @@ pub fn iban_valid(raw: &str) -> bool {
     if !(15..=34).contains(&n) || !clean.chars().all(|c| c.is_ascii_alphanumeric()) {
         return false;
     }
-    let rearranged: String = clean[4..]
-        .chars()
-        .chain(clean[..4].chars())
-        .collect();
+    let rearranged: String = clean[4..].chars().chain(clean[..4].chars()).collect();
     let mut rem: u32 = 0;
     for ch in rearranged.chars() {
         let v = if ch.is_ascii_digit() {
@@ -47,6 +44,84 @@ pub fn iban_valid(raw: &str) -> bool {
     rem == 1
 }
 
+fn luhn_valid(raw: &str) -> bool {
+    let digits: Vec<u32> = raw.chars().filter_map(|c| c.to_digit(10)).collect();
+    if digits.len() != raw.chars().filter(|c| c.is_ascii_digit()).count() || digits.is_empty() {
+        return false;
+    }
+    digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| {
+            if i % 2 == 1 {
+                let doubled = d * 2;
+                doubled / 10 + doubled % 10
+            } else {
+                *d
+            }
+        })
+        .sum::<u32>()
+        % 10
+        == 0
+}
+
+fn dob_context(text: &str, start: usize, end: usize) -> bool {
+    let before = &text[..start];
+    let after = &text[end..];
+    let before = before
+        .chars()
+        .rev()
+        .take(48)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let before = before
+        .rsplit([';', ',', '.', '!', '?', '\n'])
+        .next()
+        .unwrap_or(&before);
+    let after = after
+        .chars()
+        .take(32)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    [
+        "born",
+        "date of birth",
+        "dob",
+        "né le",
+        "nee le",
+        "née le",
+        "date de naissance",
+    ]
+    .iter()
+    .any(|cue| before.contains(cue))
+        || [" date of birth", " dob", " date de naissance"]
+            .iter()
+            .any(|cue| after.starts_with(cue))
+}
+
+fn phone_context(text: &str, start: usize) -> bool {
+    let before = text[..start]
+        .chars()
+        .rev()
+        .take(40)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let before = before
+        .rsplit([';', ',', '.', '!', '?', '\n'])
+        .next()
+        .unwrap_or(&before);
+    ["phone", "tel", "telephone", "téléphone", "mobile", "fax"]
+        .iter()
+        .any(|cue| before.contains(cue))
+}
+
 /// Deterministic rule packs. False positives here are near zero by design
 /// (format + checksum gated); recall is the neural layer's job.
 pub struct RulePacks {
@@ -54,6 +129,9 @@ pub struct RulePacks {
     iban: Regex,
     phone: Regex,
     dob: Regex,
+    siren: Regex,
+    siret: Regex,
+    ssn: Regex,
 }
 
 impl RulePacks {
@@ -63,10 +141,13 @@ impl RulePacks {
                 .map_err(|e| HavenError::Config(format!("email regex: {e}")))?,
             iban: Regex::new(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{2,4}){2,8}\b")
                 .map_err(|e| HavenError::Config(format!("iban regex: {e}")))?,
-            phone: Regex::new(r"(?:\+\d{1,3}[ .-]?)?(?:\(?\d{2,4}\)?[ .-]?){2,4}\d{2,4}")
+            phone: Regex::new(r"(?:\+\d{1,3}[ .-]?)?(?:\(?\d{2,4}\)?[ .-]){2,4}\d{2,4}")
                 .map_err(|e| HavenError::Config(format!("phone regex: {e}")))?,
-            dob: Regex::new(r"\b(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
+            dob: Regex::new(r"\b(?:(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[-/](?:0?[1-9]|1[0-2])[-/](?:19|20)\d{2})\b")
                 .map_err(|e| HavenError::Config(format!("dob regex: {e}")))?,
+            siren: Regex::new(r"\b\d{9}\b").map_err(|e| HavenError::Config(format!("siren regex: {e}")))?,
+            siret: Regex::new(r"\b\d{14}\b").map_err(|e| HavenError::Config(format!("siret regex: {e}")))?,
+            ssn: Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").map_err(|e| HavenError::Config(format!("ssn regex: {e}")))?,
         })
     }
 
@@ -97,17 +178,73 @@ struct PackSpec<'a> {
 impl Detector for RulePacks {
     fn detect(&self, text: &str) -> Vec<Detection> {
         let specs = [
-            PackSpec { kind: EntityKind::Email, pack: "email", score: 0.97, re: &self.email, validate: &|_| true },
-            PackSpec { kind: EntityKind::Iban, pack: "iban", score: 0.97, re: &self.iban, validate: &iban_valid },
-            // Phone is a heuristic digit-run matcher (may hit order numbers);
-            // the specificity ordering in resolve() keeps it last.
-            PackSpec { kind: EntityKind::Phone, pack: "phone", score: 0.60, re: &self.phone, validate: &|_| true },
-            PackSpec { kind: EntityKind::Dob, pack: "dob", score: 0.90, re: &self.dob, validate: &|_| true },
+            PackSpec {
+                kind: EntityKind::Email,
+                pack: "email",
+                score: 0.97,
+                re: &self.email,
+                validate: &|_| true,
+            },
+            PackSpec {
+                kind: EntityKind::Iban,
+                pack: "iban",
+                score: 0.97,
+                re: &self.iban,
+                validate: &iban_valid,
+            },
+            PackSpec {
+                kind: EntityKind::Phone,
+                pack: "phone",
+                score: 0.80,
+                re: &self.phone,
+                validate: &|s| (9..=15).contains(&s.chars().filter(|c| c.is_ascii_digit()).count()),
+            },
+            PackSpec {
+                kind: EntityKind::Dob,
+                pack: "dob",
+                score: 0.90,
+                re: &self.dob,
+                validate: &|_| true,
+            },
+            PackSpec {
+                kind: EntityKind::Siren,
+                pack: "siren",
+                score: 0.99,
+                re: &self.siren,
+                validate: &luhn_valid,
+            },
+            PackSpec {
+                kind: EntityKind::Siret,
+                pack: "siret",
+                score: 0.99,
+                re: &self.siret,
+                validate: &luhn_valid,
+            },
+            PackSpec {
+                kind: EntityKind::UsSsn,
+                pack: "us-ssn",
+                score: 0.99,
+                re: &self.ssn,
+                validate: &|s| {
+                    let mut p = s.split('-');
+                    let area = p.next().unwrap_or("000").parse::<u16>().unwrap_or(0);
+                    let group = p.next().unwrap_or("00").parse::<u8>().unwrap_or(0);
+                    let serial = p.next().unwrap_or("0000").parse::<u16>().unwrap_or(0);
+                    area != 0 && area != 666 && area < 900 && group != 0 && serial != 0
+                },
+            },
         ];
         let mut out = Vec::new();
         for spec in &specs {
             self.push(&mut out, text, spec);
         }
+        out.retain(|d| match d.kind {
+            EntityKind::Dob => dob_context(text, d.start, d.end),
+            EntityKind::Phone => {
+                text[d.start..d.end].starts_with('+') || phone_context(text, d.start)
+            }
+            _ => true,
+        });
         out
     }
 
@@ -153,7 +290,7 @@ impl Detector for EnsembleDetector {
 fn kind_specificity(kind: EntityKind) -> u8 {
     match kind {
         EntityKind::Dob => 0,
-        EntityKind::Iban => 1,
+        EntityKind::Siren | EntityKind::Siret | EntityKind::UsSsn | EntityKind::Iban => 1,
         EntityKind::Email => 2,
         EntityKind::Phone => 3,
         _ => 4,
@@ -186,11 +323,7 @@ pub fn resolve_with_manual_priority(detections: Vec<Detection>) -> Vec<Detection
         kept.push(d);
     }
     // Manual spans evict any overlapping automatic spans, then join the set.
-    kept.retain(|d| {
-        !manual
-            .iter()
-            .any(|m| d.start < m.end && m.start < d.end)
-    });
+    kept.retain(|d| !manual.iter().any(|m| d.start < m.end && m.start < d.end));
     kept.extend(manual);
     kept.sort_by_key(|d| d.start);
     kept
@@ -224,8 +357,14 @@ mod tests {
             .filter(|x| x.kind == EntityKind::Iban)
             .map(|x| &text[x.start..x.end])
             .collect();
-        assert!(ibans.iter().any(|s| s.contains("WEST")), "spaced form missed: {ibans:?}");
-        assert!(ibans.contains(&"GB82WEST12345698765432"), "contiguous form missed: {ibans:?}");
+        assert!(
+            ibans.iter().any(|s| s.contains("WEST")),
+            "spaced form missed: {ibans:?}"
+        );
+        assert!(
+            ibans.contains(&"GB82WEST12345698765432"),
+            "contiguous form missed: {ibans:?}"
+        );
     }
 
     #[test]
@@ -235,6 +374,55 @@ mod tests {
         let resolved = resolve_with_manual_priority(packs.detect(text));
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].kind, EntityKind::Dob);
+    }
+
+    #[test]
+    fn structured_identifiers_keep_their_types_and_validate_checksums() {
+        let packs = RulePacks::new().expect("packs");
+        let text = "SIREN 732829320, SIRET 73282932000074, US SSN 078-05-1120, invalid 123456789";
+        let found = packs.detect(text);
+        assert!(found
+            .iter()
+            .any(|d| d.kind == EntityKind::Siren && &text[d.start..d.end] == "732829320"));
+        assert!(found
+            .iter()
+            .any(|d| d.kind == EntityKind::Siret && &text[d.start..d.end] == "73282932000074"));
+        assert!(found
+            .iter()
+            .any(|d| d.kind == EntityKind::UsSsn && &text[d.start..d.end] == "078-05-1120"));
+        assert!(!found
+            .iter()
+            .any(|d| d.kind == EntityKind::Siren && &text[d.start..d.end] == "123456789"));
+        assert!(!found
+            .iter()
+            .any(|d| d.kind == EntityKind::UsSsn && &text[d.start..d.end] == "000-12-1234"));
+    }
+
+    #[test]
+    fn dates_need_birth_context_and_numeric_noise_is_not_phone() {
+        let packs = RulePacks::new().expect("packs");
+        let text = "born 1990-12-31; date de naissance 31/12/1990; hearing 2024-02-29; port 8080 amount 1234567890 timestamp 2024-02-29T12:30";
+        let found = packs.detect(text);
+        let dates: Vec<&str> = found
+            .iter()
+            .filter(|d| d.kind == EntityKind::Dob)
+            .map(|d| &text[d.start..d.end])
+            .collect();
+        assert_eq!(dates, vec!["1990-12-31", "31/12/1990"]);
+        assert!(!found.iter().any(|d| d.kind == EntityKind::Phone));
+    }
+
+    #[test]
+    fn phone_requires_format_and_phone_context() {
+        let packs = RulePacks::new().expect("packs");
+        let text = "Tel: 01 23 45 67 89; case 01 23 45 67 89; raw 0123456789";
+        let found = packs.detect(text);
+        let phones: Vec<&str> = found
+            .iter()
+            .filter(|d| d.kind == EntityKind::Phone)
+            .map(|d| &text[d.start..d.end])
+            .collect();
+        assert_eq!(phones, vec!["01 23 45 67 89"]);
     }
 
     #[test]
@@ -282,9 +470,18 @@ mod tests {
         let text = "Mail ada@example.invalid from Marie Dupont";
         let resolved = resolve_with_manual_priority(ens.detect(text));
         let kinds: Vec<EntityKind> = resolved.iter().map(|x| x.kind).collect();
-        assert!(kinds.contains(&EntityKind::Email), "rules layer lost: {kinds:?}");
-        assert!(kinds.contains(&EntityKind::Person), "neural layer lost: {kinds:?}");
-        let person = resolved.iter().find(|x| x.kind == EntityKind::Person).expect("person");
+        assert!(
+            kinds.contains(&EntityKind::Email),
+            "rules layer lost: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&EntityKind::Person),
+            "neural layer lost: {kinds:?}"
+        );
+        let person = resolved
+            .iter()
+            .find(|x| x.kind == EntityKind::Person)
+            .expect("person");
         assert_eq!(&text[person.start..person.end], "Marie Dupont");
     }
 

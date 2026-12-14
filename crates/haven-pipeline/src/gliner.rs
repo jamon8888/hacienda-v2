@@ -60,6 +60,9 @@ fn label_kind(label: &str) -> Option<EntityKind> {
         "phone number" | "phone" => Some(EntityKind::Phone),
         "iban" => Some(EntityKind::Iban),
         "date of birth" | "dob" | "date_of_birth" => Some(EntityKind::Dob),
+        "siren" => Some(EntityKind::Siren),
+        "siret" => Some(EntityKind::Siret),
+        "social security number" | "ssn" => Some(EntityKind::UsSsn),
         _ => None,
     }
 }

@@ -14,6 +14,9 @@ pub enum EntityKind {
     Phone,
     Iban,
     Dob,
+    Siren,
+    Siret,
+    UsSsn,
     Custom,
 }
 
@@ -28,6 +31,9 @@ impl EntityKind {
             EntityKind::Phone => "Phone",
             EntityKind::Iban => "Iban",
             EntityKind::Dob => "Dob",
+            EntityKind::Siren => "Siren",
+            EntityKind::Siret => "Siret",
+            EntityKind::UsSsn => "UsSsn",
             EntityKind::Custom => "Cust",
         }
     }
@@ -43,6 +49,9 @@ impl EntityKind {
             "Phone" => Some(EntityKind::Phone),
             "Iban" => Some(EntityKind::Iban),
             "Dob" => Some(EntityKind::Dob),
+            "Siren" => Some(EntityKind::Siren),
+            "Siret" => Some(EntityKind::Siret),
+            "UsSsn" => Some(EntityKind::UsSsn),
             "Cust" => Some(EntityKind::Custom),
             _ => None,
         }
@@ -58,6 +67,9 @@ impl EntityKind {
             "phone" => Some(EntityKind::Phone),
             "iban" => Some(EntityKind::Iban),
             "dob" | "date_of_birth" => Some(EntityKind::Dob),
+            "siren" => Some(EntityKind::Siren),
+            "siret" => Some(EntityKind::Siret),
+            "us_ssn" | "ssn" | "social_security_number" => Some(EntityKind::UsSsn),
             "custom" => Some(EntityKind::Custom),
             _ => None,
         }
