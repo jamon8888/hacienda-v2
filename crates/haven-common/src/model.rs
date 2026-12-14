@@ -32,6 +32,22 @@ impl EntityKind {
         }
     }
 
+    /// Parse a placeholder label ("Name", "Email", ...) back to a kind.
+    /// Used by the strict token grammar so an altered label is refused.
+    pub fn from_label(s: &str) -> Option<Self> {
+        match s {
+            "Name" => Some(EntityKind::Person),
+            "Org" => Some(EntityKind::Org),
+            "Loc" => Some(EntityKind::Location),
+            "Email" => Some(EntityKind::Email),
+            "Phone" => Some(EntityKind::Phone),
+            "Iban" => Some(EntityKind::Iban),
+            "Dob" => Some(EntityKind::Dob),
+            "Cust" => Some(EntityKind::Custom),
+            _ => None,
+        }
+    }
+
     /// Parse a user-facing kind name ("person", "email", ...).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {

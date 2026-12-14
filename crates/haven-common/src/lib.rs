@@ -11,4 +11,4 @@ pub mod session;
 
 pub use error::{HavenError, Result};
 pub use model::{Detection, EntityKind, Recognizer};
-pub use session::SessionNS;
+pub use session::{matter_tag, NamespaceRecord, NamespaceState, SessionNS, ESCAPE, TOKEN_TAG};

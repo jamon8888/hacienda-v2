@@ -5,7 +5,9 @@
 pub mod audit;
 pub mod crypto;
 pub mod manifest;
+pub mod namespace;
 
 pub use audit::{AuditLog, AuditRecord};
 pub use crypto::{Cipher, PlainCipher, XChaChaCipher};
 pub use manifest::{Manifest, ManifestEntry, ManifestStore};
+pub use namespace::{fresh_nonce, NamespaceStore};
