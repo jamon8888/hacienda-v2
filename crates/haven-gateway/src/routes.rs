@@ -68,6 +68,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/health", get(health))
         .route("/ui", get(ui_page))
         .route("/v1/scan", post(scan))
+        .route("/v1/mirror/build", post(build_mirror))
         .route("/v1/documents", get(documents))
         .route("/v1/documents/{doc_id}/clean", get(clean))
         .route("/v1/documents/{doc_id}/review", get(review))
@@ -124,6 +125,28 @@ async fn scan(State(st): State<Shared>, Json(req): Json<ScanReq>) -> Result<Json
     let dir = req.path.as_ref().map(std::path::PathBuf::from);
     let documents = st.pipeline.ingest_dir(dir.as_deref())?;
     Ok(Json(json!({ "scanned": documents.len(), "documents": documents })))
+}
+
+/// HCV2-10: build the isolated agent mirror (issue #11). The response carries
+/// counts only - never original paths, source contents, or error details
+/// that could name trusted files; a failed build degrades to one generic
+/// upstream message.
+async fn build_mirror(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {
+    let mirror_root = st.config.mirror.root.as_deref().ok_or_else(|| {
+        ApiError(HavenError::Config(
+            "[mirror] root must be configured".into(),
+        ))
+    })?;
+    let report = st.pipeline.build_mirror(mirror_root).map_err(|_| {
+        ApiError(HavenError::Upstream(
+            "mirror build failed; source details are restricted".into(),
+        ))
+    })?;
+    Ok(Json(json!({
+        "mirrored_documents": report.mirrored_documents,
+        "withheld_images": report.withheld_images,
+        "mirror_ready": true,
+    })))
 }
 
 async fn documents(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {
