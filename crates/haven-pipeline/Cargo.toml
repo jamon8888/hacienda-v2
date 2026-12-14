@@ -1,0 +1,43 @@
+[package]
+name = "haven-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+haven-common.workspace = true
+haven-vault.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+ort = { version = "2.0.0-rc.15", optional = true, features = ["load-dynamic"] }
+tokenizers = { version = "0.23.2", optional = true }
+# The real xberg engine (github.com/xberg-io/xberg): pure Rust core,
+# native-first PDF text layer (`pdf` = `pdf-native`), OCR backends compiled
+# OUT here (v1 scope: digital text only). Exact pin: upstream moves fast
+# on the 1.5.x line and we upgrade deliberately against the adapter tests.
+xberg = { version = "=1.5.5", optional = true, features = [
+    "pdf",
+    "office",
+    "excel",
+    "email",
+    "html",
+    "xml",
+] }
+
+[features]
+gliner = ["dep:ort", "dep:tokenizers"]
+xberg = ["dep:xberg"]
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

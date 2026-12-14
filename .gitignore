@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.haven/
+var/
+core/
+models/
+bin/
+.DS_Store
+.env
+.env.*
+/download/

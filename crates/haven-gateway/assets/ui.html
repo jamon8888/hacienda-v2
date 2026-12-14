@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HAVEN — Revue humaine</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1d212b; --line: #2a2f3c;
+    --fg: #e8eaf0; --dim: #9aa3b2; --acc: #4f8cff; --ok: #2fbf71; --bad: #e5484d;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg);
+    font: clamp(14px, 2.5vw, 16px)/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { min-height: 100vh; display: flex; flex-direction: column; }
+
+  .topbar { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center;
+    padding: .7rem clamp(12px, 3vw, 24px); border-bottom: 1px solid var(--line);
+    background: var(--panel); position: sticky; top: 0; z-index: 5; }
+  .brand { font-weight: 700; letter-spacing: .06em; font-size: clamp(1rem, 4vw, 1.15rem); }
+  .brand .sub { color: var(--dim); font-weight: 400; letter-spacing: 0; margin-left: .45rem;
+    font-size: clamp(.75rem, 2.5vw, .85rem); }
+  .health { display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; color: var(--dim);
+    font-size: .8rem; margin-left: auto; }
+  .dot { width: .6em; height: .6em; border-radius: 50%; background: var(--bad); display: inline-block; margin-right: .35em; }
+  .dot.on { background: var(--ok); }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: .1rem .6rem; background: var(--panel2); }
+
+  .panel { max-width: 30rem; margin: clamp(2rem, 10vh, 5rem) auto; padding: 1.4rem;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .panel h1 { font-size: clamp(1.1rem, 4vw, 1.3rem); margin: 0 0 .4rem; }
+  .panel p { color: var(--dim); margin: .2rem 0 1rem; }
+  input, select { background: var(--panel2); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 8px; padding: .5rem .7rem; font: inherit; max-width: 100%; }
+  button { background: var(--acc); color: #fff; border: 0; border-radius: 8px;
+    padding: .5rem .9rem; font: inherit; cursor: pointer; }
+  button.ghost { background: var(--panel2); color: var(--fg); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .err { color: var(--bad); min-height: 1.2em; margin-top: .5rem; font-size: .85rem; }
+
+  main { display: flex; gap: 1rem; padding: 1rem clamp(12px, 3vw, 24px); flex: 1;
+    max-width: 1400px; width: 100%; margin: 0 auto; }
+  .side { width: 280px; flex-shrink: 0; display: flex; flex-direction: column; gap: .6rem; }
+  .side ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; max-height: 70vh; }
+  .side li { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: .55rem .7rem; margin-bottom: .45rem; cursor: pointer; font-size: .85rem; }
+  .side li:hover { border-color: var(--acc); }
+  .side li.on { border-color: var(--acc); background: var(--panel2); }
+  .side .name { overflow-wrap: anywhere; }
+  .side .meta { color: var(--dim); font-size: .72rem; }
+  .content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .8rem; }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: .35rem; }
+  .tabs button { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
+  .tabs button.on { background: var(--panel2); color: var(--fg); border-color: var(--acc); }
+  .tab { display: none; }
+  .tab.on { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem; }
+
+  .docmeta { color: var(--dim); font-size: .8rem; overflow-wrap: anywhere; }
+  .annotate { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .selinfo { color: var(--dim); font-size: .82rem; flex: 1 1 100%; overflow-wrap: anywhere; }
+  .source { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow-y: auto;
+    line-height: 1.7; user-select: text; }
+  mark { border-radius: 4px; padding: 0 .12em; color: #10131a; cursor: pointer; }
+  .k-name { background: #8ab4ff; } .k-org { background: #c9a6ff; } .k-loc { background: #7fe0cf; }
+  .k-email { background: #ff9a9d; } .k-phone { background: #ffcf7d; } .k-iban { background: #8fe3b0; }
+  .k-dob { background: #ffa8c9; } .k-cust { background: #c3cad6; }
+  .badge { display: inline-block; border-radius: 6px; padding: .05rem .45rem; font-size: .72rem;
+    color: #10131a; font-weight: 600; }
+  .entries { list-style: none; margin: .3rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+  .entries li { display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .4rem .6rem;
+    font-size: .82rem; }
+  .entries .ph { font-family: ui-monospace, monospace; color: var(--acc); }
+  .entries .from { color: var(--dim); margin-left: auto; font-size: .72rem; }
+  pre.view { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: .9rem; margin: 0; font: .85rem/1.6 ui-monospace, monospace; }
+  .picks { list-style: none; margin: .5rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
+  .picks label { display: inline-flex; gap: .35rem; align-items: center; background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 8px; padding: .25rem .55rem; font-size: .8rem; cursor: pointer; }
+  .hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .45rem; }
+  .hits li { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .7rem; font-size: .85rem; }
+  .hits .score { color: var(--acc); font-family: ui-monospace, monospace; font-size: .75rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+  th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; }
+  .wrap-scroll { overflow-x: auto; }
+  .hint { color: var(--dim); font-size: .8rem; }
+  #toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%);
+    background: var(--panel2); border: 1px solid var(--line); color: var(--fg);
+    border-radius: 8px; padding: .5rem .9rem; font-size: .85rem; opacity: 0;
+    transition: opacity .25s; pointer-events: none; max-width: min(90vw, 34rem); z-index: 20; }
+  #toast.show { opacity: 1; }
+  #toast.bad { border-color: var(--bad); }
+
+  @media (max-width: 760px) {
+    main { flex-direction: column; }
+    .side { width: 100%; }
+    .side ul { max-height: 180px; }
+    .health { margin-left: 0; width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">HAVEN<span class="sub">revue humaine · UI</span></div>
+  <div class="health" id="health"><span class="dot" id="dot"></span><span id="healthtxt">hors ligne</span></div>
+</header>
+
+<section id="auth" class="panel">
+  <h1>Connexion au gateway</h1>
+  <p>Collez le jeton REST imprimé une seule fois au démarrage du gateway
+     (il reste dans le localStorage de ce navigateur, jamais envoyé ailleurs qu'au gateway).</p>
+  <div class="row">
+    <input id="token" type="password" placeholder="jeton Bearer" autocomplete="off" style="flex:1 1 12rem">
+    <button id="connect">Se connecter</button>
+  </div>
+  <div class="err" id="authErr"></div>
+</section>
+
+<main id="app" hidden>
+  <aside class="side">
+    <div class="row">
+      <button id="rescan">Rescanner le dossier</button>
+    </div>
+    <div class="hint" id="doccount"></div>
+    <ul id="docs"></ul>
+  </aside>
+
+  <section class="content">
+    <nav class="tabs" id="tabs">
+      <button data-tab="review" class="on">Revue</button>
+      <button data-tab="clean">Nettoyé</button>
+      <button data-tab="restore">Restauration</button>
+      <button data-tab="search">Recherche</button>
+      <button data-tab="audit">Audit</button>
+    </nav>
+
+    <div id="tab-review" class="tab on">
+      <div class="card">
+        <div class="docmeta" id="docmeta">Aucun document sélectionné.</div>
+        <div class="annotate">
+          <span class="selinfo" id="selinfo">Sélectionnez du texte sensible dans la source pour l'annoter.</span>
+          <select id="kind"></select>
+          <button id="annotate" disabled>Annoter</button>
+        </div>
+        <div id="source" class="source"></div>
+      </div>
+      <div class="card">
+        <strong>Spans pseudonymisés</strong>
+        <span class="hint"> — cliquez un span pour le voir dans la source.</span>
+        <ul id="entries" class="entries"></ul>
+      </div>
+    </div>
+
+    <div id="tab-clean" class="tab">
+      <pre class="view" id="cleanview">—</pre>
+    </div>
+
+    <div id="tab-restore" class="tab">
+      <div class="card">
+        <div class="row">
+          <span class="hint">version</span>
+          <input id="version" type="number" min="1" style="width:6rem">
+          <button id="restoreBtn">Restaurer (surface UI)</button>
+        </div>
+        <div class="hint" style="margin-top:.4rem">
+          La politique <code>ui_restore</code> décide : full → valeurs, redacted → seuls les types,
+          deny → refus. C'est le test du contrat de restauration.
+        </div>
+        <ul id="picks" class="picks"></ul>
+        <pre class="view" id="restoreOut" hidden></pre>
+      </div>
+    </div>
+
+    <div id="tab-search" class="tab">
+      <div class="card">
+        <div class="row">
+          <input id="query" placeholder="requête… (jamais journalisée, seuls sa longueur l'est)" style="flex:1 1 14rem">
+          <button id="searchBtn">Chercher</button>
+        </div>
+        <ul id="hits" class="hits"></ul>
+      </div>
+    </div>
+
+    <div id="tab-audit" class="tab">
+      <div class="card">
+        <div class="row"><button id="auditBtn" class="ghost">Rafraîchir</button>
+          <span class="hint">journal chaîné (hash lié au record précédent)</span></div>
+        <div class="wrap-scroll">
+          <table id="auditTbl"><thead><tr><th>#</th><th>horodatage</th><th>acteur</th><th>action</th><th>doc</th><th>payload</th></tr></thead><tbody></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+const KINDS = [
+  ["person", "Name"], ["org", "Org"], ["location", "Loc"], ["email", "Email"],
+  ["phone", "Phone"], ["iban", "Iban"], ["dob", "Dob"], ["custom", "Cust"],
+];
+const KIND_CLASS = {
+  Name: "k-name", Org: "k-org", Loc: "k-loc", Email: "k-email",
+  Phone: "k-phone", Iban: "k-iban", Dob: "k-dob", Cust: "k-cust",
+};
+
+const S = {
+  token: localStorage.getItem("haven_token") || "",
+  docId: null,
+  review: null,   // {doc_id, version, raw_text, entries[]}
+  sel: null,      // {start, end}
+};
+
+let toastTimer = null;
+function toast(msg, bad) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = bad ? "show bad" : "show";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ""; }, 3800);
+}
+
+async function api(method, path, body, extra) {
+  const headers = Object.assign({ authorization: "Bearer " + S.token }, extra || {});
+  let payload;
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  const res = await fetch(path, { method, headers, body: payload });
+  if (res.status === 401) {
+    showAuth("Jeton refusé par le gateway (401).");
+    throw new Error("401 unauthorized");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function showAuth(msg) {
+  $("app").hidden = true;
+  $("auth").hidden = false;
+  $("authErr").textContent = msg || "";
+}
+
+function renderHealth(h) {
+  $("dot").className = "dot on";
+  $("healthtxt").textContent = "";
+  const add = (label, val) => {
+    const s = document.createElement("span");
+    s.className = "chip";
+    s.textContent = label + " " + val;
+    $("healthtxt").appendChild(s);
+  };
+  add("détecteur:", h.detector);
+  add("recherche:", h.search);
+  add("agent:", h.policy.agent_restore);
+  add("ui:", h.policy.ui_restore);
+}
+
+async function refreshHealth() {
+  try {
+    const h = await api("GET", "/v1/health");
+    renderHealth(h);
+  } catch (_) { /* handled by api() */ }
+}
+
+async function connect() {
+  S.token = $("token").value.trim();
+  $("authErr").textContent = "";
+  if (!S.token) { $("authErr").textContent = "Entrez le jeton."; return; }
+  try {
+    await api("GET", "/v1/documents");   // validation minimale
+    localStorage.setItem("haven_token", S.token);
+    $("auth").hidden = true;
+    $("app").hidden = false;
+    await refreshHealth();
+    await loadDocs();
+    toast("Connecté.");
+  } catch (e) {
+    if (e.message !== "401 unauthorized") $("authErr").textContent = e.message;
+  }
+}
+
+async function loadDocs() {
+  const d = await api("GET", "/v1/documents");
+  S.docs = d.documents || [];
+  $("doccount").textContent = S.docs.length + " document(s) indexé(s)";
+  const ul = $("docs");
+  ul.textContent = "";
+  for (const doc of S.docs) {
+    const li = document.createElement("li");
+    if (doc.doc_id === S.docId) li.className = "on";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = (doc.path || doc.doc_id).split("/").pop();
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = doc.status + " · " + doc.detections + " détections · v" + doc.version;
+    li.appendChild(name); li.appendChild(meta);
+    li.addEventListener("click", () => selectDoc(doc.doc_id));
+    ul.appendChild(li);
+  }
+}
+
+async function rescan() {
+  try {
+    const r = await api("POST", "/v1/scan", {});
+    toast(r.scanned + " document(s) ingéré(s), réindexé(s).");
+    await loadDocs();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function selectDoc(docId) {
+  S.docId = docId;
+  $("cleanview").textContent = "—";
+  $("restoreOut").hidden = true;
+  $("restoreOut").textContent = "";
+  $("hits").textContent = "";
+  await loadDocs();
+  await loadReview();
+  openTab("review");
+}
+
+async function loadReview() {
+  if (!S.docId) return;
+  S.review = await api("GET", "/v1/documents/" + S.docId + "/review");
+  $("docmeta").textContent = S.review.doc_id + " · version " + S.review.version +
+    " · extraction: " + (S.review.engine || "?");
+  $("version").value = S.review.version;
+  renderSource();
+  renderEntries();
+  S.sel = null;
+  $("annotate").disabled = true;
+  $("selinfo").textContent = "Sélectionnez du texte sensible dans la source pour l'annoter.";
+}
+
+function renderSource() {
+  const src = $("source");
+  src.textContent = "";
+  const text = S.review.raw_text;
+  const entries = S.review.entries.slice().sort((a, b) => a.start - b.start);
+  let cursor = 0;
+  for (const e of entries) {
+    if (e.start < cursor || e.end <= e.start || e.end > text.length) continue;
+    if (e.start > cursor) src.appendChild(document.createTextNode(text.slice(cursor, e.start)));
+    const mark = document.createElement("mark");
+    mark.className = KIND_CLASS[e.kind] || "k-cust";
+    mark.dataset.start = e.start;
+    mark.dataset.end = e.end;
+    mark.title = e.placeholder + " · " + e.kind;
+    mark.appendChild(document.createTextNode(text.slice(e.start, e.end)));
+    mark.addEventListener("click", () => {
+      const range = document.createRange();
+      range.selectNodeContents(mark);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      onSelection();
+    });
+    src.appendChild(mark);
+    cursor = e.end;
+  }
+  if (cursor < text.length) src.appendChild(document.createTextNode(text.slice(cursor)));
+}
+
+function renderEntries() {
+  const ul = $("entries");
+  ul.textContent = "";
+  for (const e of S.review.entries.slice().sort((a, b) => a.start - b.start)) {
+    const li = document.createElement("li");
+    const badge = document.createElement("span");
+    badge.className = "badge " + (KIND_CLASS[e.kind] || "k-cust");
+    badge.textContent = e.kind;
+    const ph = document.createElement("span");
+    ph.className = "ph";
+    ph.textContent = e.placeholder;
+    const from = document.createElement("span");
+    from.className = "from";
+    from.textContent = (e.recognizer && e.recognizer.source ? e.recognizer.source : "?") +
+      " · octets " + e.start + "–" + e.end;
+    li.appendChild(badge); li.appendChild(ph); li.appendChild(from);
+    ul.appendChild(li);
+  }
+  // Restorer: une case par placeholder (toutes cochées par défaut)
+  const picks = $("picks");
+  picks.textContent = "";
+  for (const e of S.review.entries) {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = e.placeholder;
+    box.checked = true;
+    label.appendChild(box);
+    label.appendChild(document.createTextNode(e.placeholder + " (" + e.kind + ")"));
+    picks.appendChild(label);
+  }
+}
+
+// Byte offset d'une limite (node, offset) dans le conteneur, en comptant
+// tous les nœuds texte dans l'ordre du document (les <mark> sont opaques
+// mais leur contenu compte, ce qui colle aux offsets du manifeste).
+function textOffset(container, node, offset) {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let n, acc = 0;
+  while ((n = walker.nextNode())) {
+    if (n === node) return acc + offset;
+    acc += n.textContent.length;
+  }
+  return -1;
+}
+
+function onSelection() {
+  const sel = window.getSelection();
+  const src = $("source");
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !src.contains(sel.anchorNode)) {
+    S.sel = null;
+    $("annotate").disabled = true;
+    $("selinfo").textContent = "Sélectionnez du texte sensible dans la source pour l'annoter.";
+    return;
+  }
+  let a = textOffset(src, sel.anchorNode, sel.anchorOffset);
+  let b = textOffset(src, sel.focusNode, sel.focusOffset);
+  if (a < 0 || b < 0) return;
+  if (a > b) [a, b] = [b, a];
+  const text = S.review.raw_text.slice(a, b);
+  if (!text.trim()) return;
+  S.sel = { start: a, end: b };
+  $("annotate").disabled = false;
+  $("selinfo").textContent = "Sélection « " + (text.length > 60 ? text.slice(0, 60) + "…" : text) +
+    " » — octets " + a + "–" + b;
+}
+
+async function annotate() {
+  if (!S.sel || !S.docId) return;
+  const text = S.review.raw_text.slice(S.sel.start, S.sel.end);
+  const kind = $("kind").value;
+  try {
+    await api("POST", "/v1/annotations", { doc_id: S.docId, text, kind });
+    toast("Annoté : " + kind + " → re-tokenisation + réindex lancés.");
+    await loadReview();
+    await loadDocs();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadClean() {
+  if (!S.docId) return;
+  try {
+    const c = await api("GET", "/v1/documents/" + S.docId + "/clean");
+    $("cleanview").textContent = c.clean_markdown || "(vide)";
+  } catch (e) { toast(e.message, true); }
+}
+
+async function doRestore() {
+  if (!S.docId) return;
+  const placeholders = Array.from($("picks").querySelectorAll("input:checked")).map(b => b.value);
+  const vRaw = $("version").value;
+  const body = { doc_id: S.docId, placeholders };
+  const v = parseInt(vRaw, 10);
+  if (Number.isFinite(v) && v > 0) body.version = v;
+  try {
+    const r = await api("POST", "/v1/restore", body, { "x-haven-surface": "ui" });
+    const out = $("restoreOut");
+    out.hidden = false;
+    out.textContent = JSON.stringify(r, null, 2);
+    toast("Restauration effectuée (journalisée).");
+  } catch (e) {
+    const out = $("restoreOut");
+    out.hidden = false;
+    out.textContent = "Refusé : " + e.message;
+    toast(e.message, true);
+  }
+}
+
+async function doSearch() {
+  const q = $("query").value.trim();
+  if (!q) return;
+  try {
+    const r = await api("POST", "/v1/search", { query: q, k: 5 });
+    const ul = $("hits");
+    ul.textContent = "";
+    const hits = r.hits || [];
+    if (!hits.length) { ul.textContent = ""; const li = document.createElement("li"); li.textContent = "Aucun résultat."; ul.appendChild(li); }
+    for (const h of hits) {
+      const li = document.createElement("li");
+      const sc = document.createElement("div");
+      sc.className = "score";
+      sc.textContent = (h.doc_id || "?") + " · score " + (typeof h.score === "number" ? h.score.toFixed(4) : h.score);
+      const sn = document.createElement("div");
+      sn.textContent = h.snippet || "";
+      li.appendChild(sc); li.appendChild(sn);
+      ul.appendChild(li);
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadAudit() {
+  try {
+    const r = await api("GET", "/v1/audit?limit=100");
+    const tb = $("auditTbl").querySelector("tbody");
+    tb.textContent = "";
+    for (const rec of (r.records || []).slice().reverse()) {
+      const tr = document.createElement("tr");
+      const cells = [
+        String(rec.seq),
+        new Date(rec.ts).toLocaleString(),
+        rec.actor,
+        rec.action,
+        rec.doc || "—",
+        JSON.stringify(rec.payload).slice(0, 90),
+      ];
+      for (const c of cells) {
+        const td = document.createElement("td");
+        td.textContent = c;
+        tr.appendChild(td);
+      }
+      tb.appendChild(tr);
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+function openTab(name) {
+  for (const b of $("tabs").querySelectorAll("button")) {
+    b.classList.toggle("on", b.dataset.tab === name);
+  }
+  for (const t of document.querySelectorAll(".tab")) {
+    t.classList.toggle("on", t.id === "tab-" + name);
+  }
+  if (name === "review") { if (S.review) renderSource(); }
+  if (name === "clean" && S.docId && $("cleanview").textContent === "—") loadClean();
+  if (name === "audit") loadAudit();
+}
+
+function init() {
+  const sel = $("kind");
+  for (const [value, label] of KINDS) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label + " (" + value + ")";
+    sel.appendChild(opt);
+  }
+  $("connect").addEventListener("click", connect);
+  $("token").addEventListener("keydown", (e) => { if (e.key === "Enter") connect(); });
+  $("rescan").addEventListener("click", rescan);
+  $("annotate").addEventListener("click", annotate);
+  $("source").addEventListener("mouseup", onSelection);
+  $("source").addEventListener("touchend", () => setTimeout(onSelection, 60));
+  $("restoreBtn").addEventListener("click", doRestore);
+  $("searchBtn").addEventListener("click", doSearch);
+  $("query").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
+  $("auditBtn").addEventListener("click", loadAudit);
+  $("tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) openTab(b.dataset.tab);
+  });
+  if (S.token) { $("token").value = S.token; connect(); }
+  else refreshHealth();
+}
+init();
+</script>
+</body>
+</html>
