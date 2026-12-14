@@ -176,5 +176,8 @@ Phase 0 findings to verify, not assumptions that implementation may rely on.
 - Current Codex gateway guidance requires a complete Responses API flow,
   including incremental SSE, tool-call round trips, and separate control of
   other network paths. A text-only proxy test is not a compatibility gate.
-- The delivery plan is `docs/plans/hacienda-v2-roadmap.md`. It tracks each
-  requirement and the issue that implements or verifies it.
+- The [delivery plan](../plans/hacienda-v2-roadmap.md) tracks each requirement
+  and the issue that implements or verifies it. Focused contracts cover the
+  [wire](hacienda-v2-wire.md), [mirror](hacienda-v2-mirror.md),
+  [human boundary](hacienda-v2-human-boundary.md), and
+  [release](hacienda-v2-release.md).
