@@ -227,14 +227,20 @@ struct ScanReq {
 
 async fn scan(State(st): State<Shared>, Json(req): Json<ScanReq>) -> Result<Json<Value>, ApiError> {
     let dir = req.path.as_ref().map(std::path::PathBuf::from);
-    let documents = st.pipeline.ingest_dir(dir.as_deref())?;
+    let mut documents = st.pipeline.ingest_dir(dir.as_deref())?;
+    for document in &mut documents {
+        document.path = st.lexicon.sanitize_path(&document.path);
+    }
     Ok(Json(
         json!({ "scanned": documents.len(), "documents": documents }),
     ))
 }
 
 async fn documents(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let documents = st.pipeline.store.list()?;
+    let mut documents = st.pipeline.store.list()?;
+    for document in &mut documents {
+        document.path = st.lexicon.sanitize_path(&document.path);
+    }
     Ok(Json(json!({ "documents": documents })))
 }
 

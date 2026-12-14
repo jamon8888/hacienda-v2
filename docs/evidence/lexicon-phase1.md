@@ -11,6 +11,9 @@
 - Candidate and confirmed aliases are scanned on each detector call, so edits
   are visible immediately without restarting the gateway. Both states are
   tokenized; the manifest records which state produced the detection.
+- Known aliases in document paths returned by scan/list are replaced by stable
+  lexicon placeholders. Original paths remain private to the local scanner so
+  re-ingest and review can still open the source file.
 - Matching folds common Latin accents, punctuation and whitespace, accepts
   title-prefixed/suffixed forms, and recognizes reversed two-to-four-word
   aliases. Detection offsets map back to the original UTF-8 text.
@@ -22,7 +25,7 @@
 
 ## Scope boundary
 
-The lexicon detector currently matches extracted text. File and directory path
-pseudonymization is not wired into the scanner yet, so path aliases do not
-claim coverage in this slice. Alias and canonical values are returned by the
-authenticated steward API by design; logs contain only metadata.
+This slice pseudonymizes known aliases in paths returned by the scan/list APIs;
+it does not rename source files on disk. Alias and canonical values are
+returned by the authenticated steward API by design; logs contain only
+metadata.

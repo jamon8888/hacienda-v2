@@ -187,6 +187,46 @@ impl LexiconStore {
         detect_aliases(text, &snapshot.entries)
     }
 
+    /// Return a path safe for agent and UI responses. Source paths remain
+    /// unchanged on disk for re-ingest, while known matter aliases are
+    /// replaced in each response using the same normalization as text scans.
+    pub fn sanitize_path(&self, path: &str) -> String {
+        let snapshot = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut detections = detect_aliases(path, &snapshot.entries);
+        detections.sort_by(|left, right| {
+            right
+                .start
+                .cmp(&left.start)
+                .then_with(|| right.end.cmp(&left.end))
+        });
+        let mut sanitized = path.to_string();
+        let mut preceding_start = path.len();
+        for detection in detections {
+            if detection.end > preceding_start {
+                continue;
+            }
+            let entry_id = match &detection.recognizer {
+                Recognizer::LexiconCandidate(id) | Recognizer::LexiconConfirmed(id) => id,
+                _ => continue,
+            };
+            let Some(entry) = snapshot.entries.iter().find(|entry| &entry.id == entry_id) else {
+                continue;
+            };
+            let replacement = format!("<{}_lex_{}>", entry.kind.label(), entry.id);
+            if detection.end <= sanitized.len()
+                && sanitized.is_char_boundary(detection.start)
+                && sanitized.is_char_boundary(detection.end)
+            {
+                sanitized.replace_range(detection.start..detection.end, &replacement);
+                preceding_start = detection.start;
+            }
+        }
+        sanitized
+    }
+
     fn mutate(&self, edit: impl FnOnce(&mut LexiconSnapshot)) -> Result<()> {
         let mut current = self
             .state
