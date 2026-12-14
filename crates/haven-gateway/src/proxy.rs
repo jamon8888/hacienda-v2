@@ -1,8 +1,12 @@
-//! LLM proxy surface (:8787) - the M2 shape in miniature (PRD chapter 6.2):
-//! tokenize all request strings (rules + resolved spans), forward to the
-//! configured upstream, restore every response string from the request's
-//! manifest. Unknown placeholders cannot appear here by construction: only
-//! minted entries are ever replaced.
+//! LLM proxy surface (:8787). Two shapes share one pipeline:
+//! - the field-aware paths (Anthropic Messages + token counting, Codex
+//!   Responses) rewrite only documented content-bearing fields, run the
+//!   detector tripwire over the transformed envelope and relay the upstream
+//!   body as an unparsed stream, so SSE framing, terminal events and
+//!   tool-use arguments reach the agent byte-semantically (HCV2-07/08,
+//!   wire contract `docs/specs/hacienda-v2-wire.md`);
+//! - Chat Completions keeps the historical generic pass shape: tokenize
+//!   every request string, restore every response string.
 //!
 //! Auth note: this surface forwards the agent's provider credentials and
 //! therefore does not require the HAVEN bearer token; the loopback bind is
@@ -34,6 +38,7 @@ const PROXY_SESSION: &str = "proxy";
 pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/v1/messages", post(anthropic))
+        .route("/v1/messages/count_tokens", post(anthropic_count_tokens))
         .route("/v1/chat/completions", post(openai))
         .route("/v1/responses", post(responses))
         .route("/healthz", get(healthz))
@@ -44,34 +49,28 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Target {
-    Anthropic,
-    OpenAI,
-}
-
-impl Target {
-    fn path(self) -> &'static str {
-        match self {
-            Target::Anthropic => "/v1/messages",
-            Target::OpenAI => "/v1/chat/completions",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Target::Anthropic => "anthropic",
-            Target::OpenAI => "openai",
-        }
-    }
-}
-
+/// Anthropic Messages proxy - the HCV2-07 field-aware path. Only documented
+/// content-bearing fields are tokenized; opaque envelope fields stay intact.
+/// The upstream body is relayed as an unparsed byte stream, so streamed SSE
+/// events keep their order and terminal event, and tool-use arguments stay
+/// in placeholder space for the agent.
 async fn anthropic(
     State(st): State<Shared>,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
-    pass(st, headers, &mut body, Target::Anthropic).await
+    relay_messages(st, headers, body, "messages").await
+}
+
+/// `/v1/messages/count_tokens` shares the Messages envelope rules: the same
+/// fields are tokenized, the same refusals apply, and the upstream token
+/// count is relayed unchanged.
+async fn anthropic_count_tokens(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    relay_messages(st, headers, body, "messages/count_tokens").await
 }
 
 async fn openai(
@@ -79,7 +78,7 @@ async fn openai(
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    pass(st, headers, &mut body, Target::OpenAI).await
+    pass(st, headers, &mut body).await
 }
 
 /// Codex Responses proxy. Only the documented text-bearing input fields are
@@ -329,10 +328,14 @@ fn tokenize_responses_text(
     Ok(())
 }
 
+/// Final tripwire over a transformed request (wire contract observable
+/// behavior #3): opaque fields are preserved, but detectable sensitive text
+/// may not survive in ANY field, including the ones the field-aware walker
+/// intentionally does not rewrite.
 fn reject_sensitive_strings(value: &Value, detector: &dyn Detector) -> Result<(), ApiError> {
     match value {
         Value::String(text) if !detector.detect(text).is_empty() => Err(HavenError::PolicyDenied(
-            "sensitive text remains in an unsupported Responses field".into(),
+            "sensitive text remains in a field this gateway does not rewrite".into(),
         )
         .into()),
         Value::Array(items) => {
@@ -351,17 +354,17 @@ fn reject_sensitive_strings(value: &Value, detector: &dyn Detector) -> Result<()
     }
 }
 
-async fn pass(
-    st: Shared,
-    headers: HeaderMap,
-    body: &mut Value,
-    target: Target,
-) -> Result<Response, ApiError> {
-    let base = match target {
-        Target::Anthropic => st.config.upstream.anthropic_base_url.clone(),
-        Target::OpenAI => st.config.upstream.openai_base_url.clone(),
-    }
-    .ok_or_else(|| HavenError::Upstream(format!("{} upstream not configured", target.name())))?;
+/// Chat Completions keeps the historical generic pass shape (the wire
+/// contract exclusions leave Chat Completions optional): every request
+/// string is tokenized and every response string is restored from the
+/// request's manifest.
+async fn pass(st: Shared, headers: HeaderMap, body: &mut Value) -> Result<Response, ApiError> {
+    let base = st
+        .config
+        .upstream
+        .openai_base_url
+        .clone()
+        .ok_or_else(|| HavenError::Upstream("openai upstream not configured".into()))?;
 
     // 1) tokenize every string in the request body
     let mut entries: Vec<ManifestEntry> = Vec::new();
@@ -399,13 +402,13 @@ async fn pass(
                 "agent",
                 "proxy_tokenize",
                 None,
-                &serde_json::json!({ "target": target.name(), "placeholders": entries.len(), "request": doc_id }),
+                &serde_json::json!({ "target": "openai", "placeholders": entries.len(), "request": doc_id }),
             )
             .map_err(ApiError::from)?;
     }
 
     // 2) forward with the agent's provider credentials
-    let url = format!("{}{}", base.trim_end_matches('/'), target.path());
+    let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
     let mut req = st.http.post(&url).json(body);
     for name in ["authorization", "x-api-key", "anthropic-version"] {
         if let Some(v) = headers.get(name) {
@@ -430,11 +433,11 @@ async fn pass(
                 "agent",
                 "proxy_restore",
                 None,
-                &serde_json::json!({ "target": target.name(), "placeholders": entries.len(), "status": status.as_u16() }),
+                &serde_json::json!({ "target": "openai", "placeholders": entries.len(), "status": status.as_u16() }),
             )
             .map_err(ApiError::from)?;
     }
-    info!(target = target.name(), placeholders = entries.len(), %status, "proxied");
+    info!(target = "openai", placeholders = entries.len(), %status, "proxied");
     Ok((status, Json(out)).into_response())
 }
 
@@ -492,6 +495,322 @@ fn restore_value(v: &mut Value, entries: &[ManifestEntry]) {
         }
         _ => {}
     }
+}
+
+/// Shared Messages relay for `/v1/messages` and `/v1/messages/count_tokens`:
+/// transform known fields, tripwire the transformed envelope, persist the
+/// namespace/manifest/audit BEFORE any provider call, then relay the upstream
+/// body as an unparsed stream.
+async fn relay_messages(
+    st: Shared,
+    headers: HeaderMap,
+    body: Bytes,
+    route: &str,
+) -> Result<Response, ApiError> {
+    let surface = if route == "messages" {
+        "Messages"
+    } else {
+        "token counting"
+    };
+    let mut request = parse_json_request(&headers, &body, surface)?;
+
+    // 1) rewrite documented content-bearing fields only
+    let mut entries = Vec::new();
+    tokenize_messages_request(
+        &mut request,
+        st.pipeline.detector.as_ref(),
+        &st.pipeline.ns,
+        &mut entries,
+    )?;
+
+    // 2) final tripwire over the whole transformed envelope (wire contract
+    // observable behavior #3): opaque fields are preserved, but detectable
+    // sensitive text may not survive anywhere in the request.
+    reject_sensitive_strings(&request, st.pipeline.detector.as_ref())?;
+    let outbound = serde_json::to_vec(&request).map_err(HavenError::Json)?;
+
+    let base = st
+        .config
+        .upstream
+        .anthropic_base_url
+        .clone()
+        .ok_or_else(|| HavenError::Upstream("anthropic upstream not configured".into()))?;
+    // The base URL is documented with the version prefix included
+    // (https://api.anthropic.com/v1), but accept a bare origin too so a local
+    // provider stub can be pointed at either shape.
+    let base = base.trim_end_matches('/');
+    let url = if base.ends_with("/v1") {
+        format!("{base}/{route}")
+    } else {
+        format!("{base}/v1/{route}")
+    };
+
+    // 3) persist before forwarding: the placeholder namespace must survive a
+    // restart with the same matter-scoped indices, and the manifest/audit
+    // record what left the machine (HCV2-06 + wire contract #3).
+    let doc_id = hex::encode(Sha256::digest(&outbound))[..16].to_string();
+    if !entries.is_empty() {
+        st.pipeline
+            .ns_store
+            .save(&haven_pipeline::orchestrator::lock(&st.pipeline.ns))?;
+        st.pipeline.manifests.save(&Manifest {
+            session: PROXY_SESSION.to_string(),
+            doc_id: doc_id.clone(),
+            version: 1,
+            entries: entries.clone(),
+        })?;
+        haven_pipeline::orchestrator::lock(&st.pipeline.audit).append(
+            "agent",
+            "messages_tokenize",
+            None,
+            &serde_json::json!({ "placeholders": entries.len(), "request": doc_id, "route": route }),
+        )?;
+    }
+
+    // 4) forward with the agent's provider credentials
+    let mut req = st.http.post(&url).body(outbound);
+    // Anthropic protocol headers must reach the provider unchanged (wire
+    // contract observable behavior #2).
+    for name in [
+        "authorization",
+        "x-api-key",
+        "anthropic-version",
+        "anthropic-beta",
+        "content-type",
+        "accept",
+    ] {
+        if let Some(value) = headers.get(name) {
+            req = req.header(name, value);
+        }
+    }
+
+    let upstream = req
+        .send()
+        .await
+        .map_err(|e| HavenError::Upstream(e.to_string()))?;
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    // 5) relay the upstream body untouched: SSE events keep their order and
+    // their terminal event when streaming, JSON stays intact otherwise, and
+    // no restoration puts originals back into agent-visible responses.
+    let mut builder = Response::builder().status(status);
+    for name in ["content-type", "cache-control"] {
+        if let Some(value) = upstream.headers().get(name) {
+            builder = builder.header(name, value);
+        }
+    }
+    let response = builder
+        .body(Body::from_stream(upstream.bytes_stream()))
+        .map_err(|e| HavenError::Upstream(format!("messages stream: {e}")))?;
+    Ok(response)
+}
+
+/// A Messages request must be JSON; a parse failure fails closed before any
+/// upstream call.
+fn parse_json_request(headers: &HeaderMap, body: &[u8], surface: &str) -> Result<Value, ApiError> {
+    let media_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or("").trim());
+    if media_type != Some("application/json") {
+        return Err(HavenError::PolicyDenied(format!(
+            "{surface} requests require application/json"
+        ))
+        .into());
+    }
+    serde_json::from_slice::<Value>(body)
+        .map_err(HavenError::Json)
+        .map_err(ApiError::from)
+}
+
+fn tokenize_messages_request(
+    request: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let object = request
+        .as_object_mut()
+        .ok_or_else(|| HavenError::PolicyDenied("Messages request must be a JSON object".into()))?;
+
+    if let Some(system) = object.get_mut("system") {
+        tokenize_messages_system(system, detector, ns, entries)?;
+    }
+    let messages = object
+        .get_mut("messages")
+        .ok_or_else(|| HavenError::PolicyDenied("Messages request has no messages array".into()))?;
+    let items = messages
+        .as_array_mut()
+        .ok_or_else(|| HavenError::PolicyDenied("Messages field must be an array".into()))?;
+    for message in items.iter_mut() {
+        tokenize_messages_message(message, detector, ns, entries)?;
+    }
+    Ok(())
+}
+
+/// `system` is either a plain string or an array of text blocks carrying
+/// cache controls; only the text itself is rewritten.
+fn tokenize_messages_system(
+    system: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    match system {
+        Value::String(_) => tokenize_messages_text(system, detector, ns, entries),
+        Value::Array(blocks) => {
+            for block in blocks.iter_mut() {
+                let object = block.as_object_mut().ok_or_else(|| {
+                    HavenError::PolicyDenied("unsupported Messages system block".into())
+                })?;
+                match object.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = object.get_mut("text").ok_or_else(|| {
+                            HavenError::PolicyDenied(
+                                "Messages system text block has no text".into(),
+                            )
+                        })?;
+                        tokenize_messages_text(text, detector, ns, entries)?;
+                    }
+                    _ => {
+                        return Err(HavenError::PolicyDenied(
+                            "unsupported Messages system block type".into(),
+                        )
+                        .into());
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(HavenError::PolicyDenied("unsupported Messages system shape".into()).into()),
+    }
+}
+
+fn tokenize_messages_message(
+    message: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let object = message
+        .as_object_mut()
+        .ok_or_else(|| HavenError::PolicyDenied("Messages entry must be an object".into()))?;
+    if !matches!(object.get("role"), Some(Value::String(_))) {
+        return Err(HavenError::PolicyDenied("Messages entry has no role".into()).into());
+    }
+    let content = object
+        .get_mut("content")
+        .ok_or_else(|| HavenError::PolicyDenied("Messages entry has no content".into()))?;
+    tokenize_messages_content(content, detector, ns, entries)
+}
+
+fn tokenize_messages_content(
+    content: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    match content {
+        Value::String(_) => tokenize_messages_text(content, detector, ns, entries),
+        Value::Array(blocks) => {
+            for block in blocks.iter_mut() {
+                tokenize_messages_block(block, detector, ns, entries)?;
+            }
+            Ok(())
+        }
+        _ => Err(HavenError::PolicyDenied("unsupported Messages content shape".into()).into()),
+    }
+}
+
+fn tokenize_messages_block(
+    block: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let object = block
+        .as_object_mut()
+        .ok_or_else(|| HavenError::PolicyDenied("unsupported Messages content block".into()))?;
+    match object.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            let text = object.get_mut("text").ok_or_else(|| {
+                HavenError::PolicyDenied("Messages text block has no text".into())
+            })?;
+            tokenize_messages_text(text, detector, ns, entries)
+        }
+        Some("tool_use") => {
+            // The tool name and id stay byte-identical; only string values
+            // inside `input` are tokenized.
+            let input = object.get_mut("input").ok_or_else(|| {
+                HavenError::PolicyDenied("Messages tool_use block has no input".into())
+            })?;
+            tokenize_messages_tool_input(input, detector, ns, entries)
+        }
+        Some("tool_result") => {
+            // `tool_use_id` and `is_error` stay intact; only the result
+            // payload is rewritten.
+            if let Some(content) = object.get_mut("content") {
+                tokenize_messages_content(content, detector, ns, entries)?;
+            }
+            Ok(())
+        }
+        // Thinking signatures and encrypted reasoning are opaque protocol
+        // records: preserved exactly and still covered by the tripwire.
+        Some("thinking") | Some("redacted_thinking") => Ok(()),
+        // Images, documents and unknown block types need a dedicated decoder
+        // and review policy. Never forward them unscanned.
+        _ => Err(HavenError::PolicyDenied("unsupported Messages content block type".into()).into()),
+    }
+}
+
+/// Tool-use input is arbitrary JSON: rewrite every string value inside it,
+/// keeping keys and non-string values exactly as they arrived.
+fn tokenize_messages_tool_input(
+    input: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    match input {
+        Value::String(_) => tokenize_messages_text(input, detector, ns, entries),
+        Value::Object(fields) => {
+            for value in fields.values_mut() {
+                tokenize_messages_tool_input(value, detector, ns, entries)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                tokenize_messages_tool_input(item, detector, ns, entries)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn tokenize_messages_text(
+    value: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| HavenError::PolicyDenied("Messages text field is not a string".into()))?;
+    let detections = resolve_with_manual_priority(detector.detect(text));
+    let mut namespace = haven_pipeline::orchestrator::lock(ns);
+    let clean = tokenize(
+        text,
+        &detections,
+        PROXY_SESSION,
+        &mut namespace,
+        now_millis(),
+    );
+    *value = Value::String(clean.clean_text);
+    entries.extend(clean.entries);
+    Ok(())
 }
 
 #[cfg(test)]

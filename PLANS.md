@@ -43,3 +43,23 @@ Cherry-picks applied in order 1 → 2 → 3 → 4 with zero textual conflicts:
   proxy.rs:38, `async fn responses` at proxy.rs:91, `ns_store.save(...orchestrator::lock(&st.pipeline.ns))`
   at proxy.rs:177. No semantic merge damage found.
 - Commits 3 (dcdced4) and 4 (8417e28) add new files only.
+## HCV2-07 Messages field-aware path (2026-12-14)
+
+Replaced the generic recursive `pass` behind `/v1/messages` with a
+field-aware path mirroring the accepted Responses slice: tokenize system
+text, message text, tool-result text and tool-use input strings only;
+refuse malformed envelopes, unknown content blocks and image/file media
+before any upstream call with value-free errors; tripwire the transformed
+request; persist namespace/manifest/audit before forwarding; relay the
+upstream body as an unparsed stream (SSE order, terminal event and
+tokenized tool-use arguments preserved). Added the shared
+`/v1/messages/count_tokens` route. `/v1/chat/completions` keeps its
+existing generic pass behavior; the shared tripwire error text was made
+protocol-neutral. Evidence: `docs/evidence/messages-phase1-canary.md`.
+
+## Verification
+
+- `cargo build -p haven-gateway` — exit 0.
+- `cargo clippy -p haven-gateway --all-targets -- -D warnings` — exit 0.
+- `cargo fmt --all -- --check` — clean.
+- Tests were not added or run in this slice (per task scope).
