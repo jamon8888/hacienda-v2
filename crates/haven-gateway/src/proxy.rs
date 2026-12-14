@@ -82,17 +82,38 @@ async fn openai(
     pass(st, headers, &mut body, Target::OpenAI).await
 }
 
-/// Phase 0 baseline capture for Codex Desktop (HCV2-01): stream a Responses
-/// request byte-for-byte to the configured OpenAI-compatible upstream and
-/// stream the answer back. Nothing is parsed, tokenized or reshaped here, so
-/// the captured bytes are exactly what would leave the machine and opaque
-/// fields (reasoning, metadata, IDs) survive intact. The tripwire and
-/// field-aware transformation belong to Phase 1 (HCV2-07/HCV2-08).
+/// Codex Responses proxy. Only the documented text-bearing input fields are
+/// rewritten; opaque envelope fields stay intact. The response body remains
+/// a byte stream so SSE event boundaries and terminal events are preserved.
 async fn responses(
     State(st): State<Shared>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    let media_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or("").trim());
+    if media_type != Some("application/json") {
+        return Err(
+            HavenError::PolicyDenied("Responses requests require application/json".into()).into(),
+        );
+    }
+    let mut request: Value = serde_json::from_slice(&body).map_err(HavenError::Json)?;
+    let mut entries = Vec::new();
+    tokenize_responses_request(
+        &mut request,
+        st.pipeline.detector.as_ref(),
+        &st.pipeline.ns,
+        &mut entries,
+    )?;
+
+    // Unknown/opaque fields are preserved, but they may not carry detectable
+    // sensitive text past the gateway. This is the fail-closed tripwire for
+    // fields the Responses walker intentionally does not rewrite.
+    reject_sensitive_strings(&request, st.pipeline.detector.as_ref())?;
+    let outbound = serde_json::to_vec(&request).map_err(HavenError::Json)?;
+
     let base = st
         .config
         .upstream
@@ -109,7 +130,26 @@ async fn responses(
         format!("{base}/v1/responses")
     };
 
-    let mut req = st.http.post(&url).body(body);
+    let doc_id = hex::encode(Sha256::digest(&outbound))[..16].to_string();
+    if !entries.is_empty() {
+        st.pipeline
+            .ns_store
+            .save(&haven_pipeline::orchestrator::lock(&st.pipeline.ns))?;
+        st.pipeline.manifests.save(&Manifest {
+            session: PROXY_SESSION.to_string(),
+            doc_id: doc_id.clone(),
+            version: 1,
+            entries: entries.clone(),
+        })?;
+        haven_pipeline::orchestrator::lock(&st.pipeline.audit).append(
+            "agent",
+            "responses_tokenize",
+            None,
+            &serde_json::json!({ "placeholders": entries.len(), "request": doc_id }),
+        )?;
+    }
+
+    let mut req = st.http.post(&url).body(outbound);
     // Protocol and Codex client-telemetry headers must reach the provider
     // unchanged (wire contract, observable behavior #2).
     for name in [
@@ -149,6 +189,166 @@ async fn responses(
         .body(Body::from_stream(upstream.bytes_stream()))
         .map_err(|e| HavenError::Upstream(format!("responses stream: {e}")))?;
     Ok(response)
+}
+
+fn tokenize_responses_request(
+    request: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let object = request.as_object_mut().ok_or_else(|| {
+        HavenError::PolicyDenied("Responses request must be a JSON object".into())
+    })?;
+
+    if let Some(instructions) = object.get_mut("instructions") {
+        tokenize_responses_text(instructions, detector, ns, entries)?;
+    }
+    if let Some(input) = object.get_mut("input") {
+        match input {
+            Value::String(_) => tokenize_responses_text(input, detector, ns, entries)?,
+            Value::Array(items) => {
+                for item in items {
+                    tokenize_responses_item(item, detector, ns, entries)?;
+                }
+            }
+            _ => {
+                return Err(
+                    HavenError::PolicyDenied("unsupported Responses input shape".into()).into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tokenize_responses_item(
+    item: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    if let Value::String(_) = item {
+        return tokenize_responses_text(item, detector, ns, entries);
+    }
+    let object = item
+        .as_object_mut()
+        .ok_or_else(|| HavenError::PolicyDenied("unsupported Responses input item".into()))?;
+    let item_type = object
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HavenError::PolicyDenied("untyped Responses input item".into()))?;
+
+    match item_type {
+        "message" => {
+            let content = object.get_mut("content").ok_or_else(|| {
+                HavenError::PolicyDenied("Responses message has no content".into())
+            })?;
+            tokenize_responses_content(content, detector, ns, entries)?;
+        }
+        "function_call_output" => {
+            let output = object.get_mut("output").ok_or_else(|| {
+                HavenError::PolicyDenied("Responses function output is missing".into())
+            })?;
+            tokenize_responses_text(output, detector, ns, entries)?;
+        }
+        "function_call" => {
+            let arguments = object.get_mut("arguments").ok_or_else(|| {
+                HavenError::PolicyDenied("Responses function arguments are missing".into())
+            })?;
+            tokenize_responses_text(arguments, detector, ns, entries)?;
+        }
+        // These are protocol state or opaque reasoning records. They are
+        // preserved exactly and still covered by the generic tripwire below.
+        "reasoning" | "item_reference" => {}
+        _ => {
+            return Err(
+                HavenError::PolicyDenied("unsupported Responses input item type".into()).into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn tokenize_responses_content(
+    content: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    match content {
+        Value::String(_) => tokenize_responses_text(content, detector, ns, entries),
+        Value::Array(blocks) => {
+            for block in blocks {
+                let object = block.as_object_mut().ok_or_else(|| {
+                    HavenError::PolicyDenied("unsupported Responses content block".into())
+                })?;
+                match object.get("type").and_then(Value::as_str) {
+                    Some("input_text") | Some("text") => {
+                        let text = object.get_mut("text").ok_or_else(|| {
+                            HavenError::PolicyDenied("Responses text block has no text".into())
+                        })?;
+                        tokenize_responses_text(text, detector, ns, entries)?;
+                    }
+                    // Image/file payloads need a dedicated decoder and review
+                    // policy. Never forward them unscanned.
+                    _ => {
+                        return Err(HavenError::PolicyDenied(
+                            "unsupported Responses content block type".into(),
+                        )
+                        .into());
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(HavenError::PolicyDenied("unsupported Responses content shape".into()).into()),
+    }
+}
+
+fn tokenize_responses_text(
+    value: &mut Value,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| HavenError::PolicyDenied("Responses text field is not a string".into()))?;
+    let detections = resolve_with_manual_priority(detector.detect(text));
+    let mut namespace = haven_pipeline::orchestrator::lock(ns);
+    let clean = tokenize(
+        text,
+        &detections,
+        PROXY_SESSION,
+        &mut namespace,
+        now_millis(),
+    );
+    *value = Value::String(clean.clean_text);
+    entries.extend(clean.entries);
+    Ok(())
+}
+
+fn reject_sensitive_strings(value: &Value, detector: &dyn Detector) -> Result<(), ApiError> {
+    match value {
+        Value::String(text) if !detector.detect(text).is_empty() => Err(HavenError::PolicyDenied(
+            "sensitive text remains in an unsupported Responses field".into(),
+        )
+        .into()),
+        Value::Array(items) => {
+            for item in items {
+                reject_sensitive_strings(item, detector)?;
+            }
+            Ok(())
+        }
+        Value::Object(fields) => {
+            for field in fields.values() {
+                reject_sensitive_strings(field, detector)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn pass(
