@@ -10,6 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -34,6 +35,7 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/v1/messages", post(anthropic))
         .route("/v1/chat/completions", post(openai))
+        .route("/v1/responses", post(responses))
         .route("/healthz", get(healthz))
         .with_state(state)
 }
@@ -78,6 +80,75 @@ async fn openai(
     Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
     pass(st, headers, &mut body, Target::OpenAI).await
+}
+
+/// Phase 0 baseline capture for Codex Desktop (HCV2-01): stream a Responses
+/// request byte-for-byte to the configured OpenAI-compatible upstream and
+/// stream the answer back. Nothing is parsed, tokenized or reshaped here, so
+/// the captured bytes are exactly what would leave the machine and opaque
+/// fields (reasoning, metadata, IDs) survive intact. The tripwire and
+/// field-aware transformation belong to Phase 1 (HCV2-07/HCV2-08).
+async fn responses(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let base = st
+        .config
+        .upstream
+        .openai_base_url
+        .clone()
+        .ok_or_else(|| HavenError::Upstream("openai upstream not configured".into()))?;
+    let base = base.trim_end_matches('/');
+    // `openai_base_url` is documented with the version prefix included
+    // (https://api.openai.com/v1), but accept a bare origin too so a local
+    // provider stub can be pointed at either shape.
+    let url = if base.ends_with("/v1") {
+        format!("{base}/responses")
+    } else {
+        format!("{base}/v1/responses")
+    };
+
+    let mut req = st.http.post(&url).body(body);
+    // Protocol and Codex client-telemetry headers must reach the provider
+    // unchanged (wire contract, observable behavior #2).
+    for name in [
+        "authorization",
+        "content-type",
+        "accept",
+        "openai-beta",
+        "x-stainless-retry-count",
+        "x-stainless-arch",
+        "x-stainless-arch-style",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout",
+    ] {
+        if let Some(value) = headers.get(name) {
+            req = req.header(name, value);
+        }
+    }
+
+    let upstream = req
+        .send()
+        .await
+        .map_err(|e| HavenError::Upstream(e.to_string()))?;
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    let mut builder = Response::builder().status(status);
+    for name in ["content-type", "cache-control"] {
+        if let Some(value) = upstream.headers().get(name) {
+            builder = builder.header(name, value);
+        }
+    }
+    let response = builder
+        .body(Body::from_stream(upstream.bytes_stream()))
+        .map_err(|e| HavenError::Upstream(format!("responses stream: {e}")))?;
+    Ok(response)
 }
 
 async fn pass(
