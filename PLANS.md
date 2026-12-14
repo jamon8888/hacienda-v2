@@ -24,8 +24,10 @@ keeping both changes: the Responses streaming path plus namespace plumbing.
 
 ## Verification
 
-- `cargo test --workspace`
-- `cargo clippy --workspace --all-targets -- -D warnings`
+Ran on the integrated branch (HEAD 362b628):
+
+- `cargo test --workspace` — exit 0; 15 suites, 69 passed, 0 failed, 0 ignored.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0, no issues.
 
 Commit the integration locally; do not push. Record conflict resolutions below.
 
