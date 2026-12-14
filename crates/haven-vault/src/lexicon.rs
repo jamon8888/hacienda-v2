@@ -448,3 +448,43 @@ fn detect_aliases(text: &str, entries: &[LexiconEntry]) -> Vec<Detection> {
 /// Shared handle used by the detector and steward API. Mutations become
 /// visible to subsequent `detect` calls as soon as the encrypted write lands.
 pub type SharedLexicon = Arc<LexiconStore>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::PlainCipher;
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "haven-lexicon-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn path_aliases_are_normalized_and_survive_reopen() {
+        let dir = temp_dir();
+        let store = LexiconStore::open(&dir, "matter-a", Box::new(PlainCipher)).expect("open");
+        let entry = store
+            .create_candidate(
+                EntityKind::Person,
+                "client".into(),
+                "Élodie Martin".into(),
+                vec!["Maître Martin, Élodie".into()],
+            )
+            .expect("candidate");
+
+        let path = "/workspace/MARTIN-ELODIE/contrat.txt";
+        let expected = format!("/workspace/<Name_lex_{}>/contrat.txt", entry.id);
+        assert_eq!(store.sanitize_path(path), expected);
+
+        drop(store);
+        let reopened = LexiconStore::open(&dir, "matter-a", Box::new(PlainCipher)).expect("reopen");
+        assert_eq!(reopened.sanitize_path(path), expected);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}

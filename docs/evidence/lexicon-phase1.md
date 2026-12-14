@@ -21,7 +21,7 @@
 ## Verification
 
 - `cargo check -p haven-gateway` — passed.
-- No tests were run for this implementation slice.
+- `cargo test -p haven-vault path_aliases_are_normalized_and_survive_reopen` — passed.
 
 ## Scope boundary
 
