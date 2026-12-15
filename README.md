@@ -114,16 +114,16 @@ GitHub CI runs formatting, Clippy, and workspace tests on Linux; workspace
 tests on macOS Apple Silicon, macOS Intel, and Windows; optional-feature tests
 and a release-profile gateway build on Linux; and a RustSec audit. It also
 builds an unsigned universal macOS gateway with both `arm64` and `x86_64`
-slices, uploaded with a SHA-256 checksum. Pull requests receive a dependency
-review. The audit runs weekly, and Dependabot opens weekly Rust and GitHub
-Actions update PRs. All Cargo checks use `Cargo.lock`; live GLiNER tests
+slices, uploaded with a SHA-256 checksum. RustSec audits the locked dependency
+tree on every run, and Dependabot opens weekly Rust and GitHub Actions update
+PRs. All Cargo checks use `Cargo.lock`; live GLiNER tests
 remain opt-in because they require a provisioned model and ONNX runtime.
 Require `Format, Clippy, tests (Linux)`, `Tests (macos-15)`,
 `Tests (macos-15-intel)`, `Tests (windows-latest)`,
 `Optional features and release build`, `macOS release slice (arm64)`,
 `macOS release slice (x86_64)`, `macOS universal release build`,
-`RustSec audit`, and `Dependency review` in the `main` branch protection
-rules to enforce the pipeline before merge.
+`RustSec audit` in the `main` branch protection rules to enforce the pipeline
+before merge.
 
 ## Quickstart
 
