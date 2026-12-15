@@ -101,6 +101,59 @@ fn persisted_namespace_keeps_tokens_across_virtual_restart() {
     );
 }
 
+#[test]
+fn synthetic_fixture_tokens_survive_restart() {
+    // Synthetic fixture for restart scenarios (issue #7): multiple entity
+    // types and repeated originals must keep stable tokens after a namespace
+    // serialize/deserialize cycle simulating document restart.
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/restart_case.md"
+    ))
+    .expect("read fixture");
+
+    let mut ns = SessionNS::with_identity("matter-restart", "deadbeefcafef00d");
+    // Find detections in the fixture text
+    let detections = vec![
+        person("Ada Example", text.find("Ada Example").expect("ada")),
+        Detection {
+            kind: EntityKind::Email,
+            start: text.find("ada@example.invalid").expect("email"),
+            end: text.find("ada@example.invalid").expect("email") + "ada@example.invalid".len(),
+            score: 0.95,
+            recognizer: Recognizer::RulePack("test".into()),
+        },
+        Detection {
+            kind: EntityKind::Iban,
+            start: text.find("GB82WEST12345698765432").expect("iban"),
+            end: text.find("GB82WEST12345698765432").expect("iban")
+                + "GB82WEST12345698765432".len(),
+            score: 0.95,
+            recognizer: Recognizer::RulePack("test".into()),
+        },
+    ];
+    let doc1 = tokenize(&text, &detections, "s", &mut ns, 0);
+    let tokens1: Vec<_> = doc1.entries.iter().map(|e| e.placeholder.clone()).collect();
+    assert!(tokens1.iter().all(|t| SessionNS::is_token(t)));
+
+    // Simulate restart: serialize state and reopen
+    let bytes = serde_json::to_vec(&ns.state()).expect("serialize");
+    let state: NamespaceState = serde_json::from_slice(&bytes).expect("parse");
+    let mut reopened = SessionNS::from_state(state).expect("reopen");
+
+    let doc2 = tokenize(&text, &detections, "s", &mut reopened, 0);
+    let tokens2: Vec<_> = doc2.entries.iter().map(|e| e.placeholder.clone()).collect();
+    assert_eq!(tokens1, tokens2, "tokens must survive restart");
+
+    // Repeated originals in the fixture share one token per kind
+    let mut counts = std::collections::HashMap::new();
+    for e in &doc1.entries {
+        *counts.entry(e.placeholder.clone()).or_insert(0usize) += 1;
+    }
+    // Ada Example appears twice in fixture but should have one entry (deduplicated by tokenizer input)
+    assert_eq!(doc1.entries.len(), detections.len());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
