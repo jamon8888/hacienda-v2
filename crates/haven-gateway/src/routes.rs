@@ -69,6 +69,11 @@ pub fn router(state: Shared) -> Router {
         .route("/ui", get(ui_page))
         .route("/v1/scan", post(scan))
         .route("/v1/mirror/build", post(build_mirror))
+        .route("/v1/mirror/status", get(mirror_status))
+        .route(
+            "/v1/mirror/quarantine/{doc_id}/clear",
+            post(clear_quarantine),
+        )
         .route("/v1/documents", get(documents))
         .route("/v1/documents/{doc_id}/clean", get(clean))
         .route("/v1/documents/{doc_id}/review", get(review))
@@ -145,8 +150,83 @@ async fn build_mirror(State(st): State<Shared>) -> Result<Json<Value>, ApiError>
     Ok(Json(json!({
         "mirrored_documents": report.mirrored_documents,
         "withheld_images": report.withheld_images,
+        "unchanged_documents": report.unchanged_documents,
+        "changed_documents": report.changed_documents,
+        "quarantined_documents": report.quarantined_documents,
         "mirror_ready": true,
     })))
+}
+
+/// Per-document stage and review state for the trusted review surface. The
+/// payload carries opaque ids and statuses only - never source paths, raw
+/// text or entity values.
+async fn mirror_status(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {
+    let state = st.pipeline.mirror_state()?;
+    let documents: Vec<Value> = state
+        .documents
+        .values()
+        .map(|doc| {
+            json!({
+                "doc_id": doc.doc_id,
+                "extraction": doc.extraction,
+                "detection": doc.detection,
+                "tokenization": doc.tokenization,
+                "review": doc.review,
+                "quarantined": doc.quarantined(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "documents": documents })))
+}
+
+#[derive(Deserialize)]
+struct ClearReq {
+    /// Steward identity for the audit record (not a document value).
+    actor: String,
+}
+
+/// Clear a quarantined document. The bearer token is checked by the auth
+/// middleware; a steward decision additionally requires the trusted UI
+/// surface and a distinct credential from `[mirror] steward_token`. With no
+/// credential configured, every clearance is refused (fail closed).
+async fn clear_quarantine(
+    State(st): State<Shared>,
+    Path(doc_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<ClearReq>,
+) -> Result<Json<Value>, ApiError> {
+    let surface = headers
+        .get("x-haven-surface")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("agent");
+    if surface != "ui" {
+        return Err(ApiError(HavenError::PolicyDenied(
+            "steward clearance requires the ui surface".into(),
+        )));
+    }
+    let expected = st.config.mirror.steward_token.as_deref();
+    let supplied = headers.get("x-haven-steward").and_then(|v| v.to_str().ok());
+    match (expected, supplied) {
+        (Some(expected), Some(supplied)) if expected == supplied => {}
+        _ => {
+            return Err(ApiError(HavenError::PolicyDenied(
+                "steward credential refused".into(),
+            )))
+        }
+    }
+    let actor = req.actor.trim();
+    if actor.is_empty() {
+        return Err(ApiError(HavenError::Config(
+            "steward actor is required".into(),
+        )));
+    }
+    let mirror_root = st.config.mirror.root.as_deref().ok_or_else(|| {
+        ApiError(HavenError::Config(
+            "[mirror] root must be configured".into(),
+        ))
+    })?;
+    st.pipeline.clear_quarantine(mirror_root, &doc_id, actor)?;
+    Ok(Json(json!({ "doc_id": doc_id, "cleared": true })))
 }
 
 async fn documents(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {

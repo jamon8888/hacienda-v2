@@ -24,6 +24,7 @@ pub mod gliner;
 #[cfg(feature = "gliner")]
 pub mod gliner_onnx;
 pub mod legal;
+pub mod mirror_state;
 pub mod orchestrator;
 pub mod qwen;
 pub mod reindexer;
@@ -40,6 +41,9 @@ pub use facts::{AnswerStatus, Fact, FactStore};
 pub use gliner::{GlinerDetector, GlinerSpan, SpanSource};
 #[cfg(feature = "gliner")]
 pub use gliner_onnx::OnnxGliner;
+pub use mirror_state::{
+    MirrorDocumentState, MirrorState, MirrorStateStore, ReviewState, StageState, StageStatus,
+};
 pub use orchestrator::{now_millis, Pipeline};
 pub use qwen::QwenIndex;
 pub use reindexer::{LoggingReindexer, Reindexer};

@@ -149,11 +149,37 @@ pub struct WorkspaceConfig {
     pub root: PathBuf,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct MirrorConfig {
     /// Separate output directory for agent-visible, pseudonymized files.
     #[serde(default)]
     pub root: Option<PathBuf>,
+    /// Confidence floor for publishing a document to the mirror. An
+    /// extraction below this confidence, or any resolved detection below it,
+    /// quarantines the document until a steward clears it (HCV2-11). The
+    /// in-tree rule packs score at 0.90+ except the heuristic phone pack
+    /// (0.60), so the default keeps ordinary matters flowing.
+    #[serde(default = "default_mirror_confidence")]
+    pub min_confidence: f32,
+    /// Distinct credential required to clear a quarantined document. It is
+    /// checked in addition to the REST bearer token and a UI surface header.
+    /// When unset, no steward can clear a document (fail closed).
+    #[serde(default)]
+    pub steward_token: Option<String>,
+}
+
+impl Default for MirrorConfig {
+    fn default() -> Self {
+        MirrorConfig {
+            root: None,
+            min_confidence: default_mirror_confidence(),
+            steward_token: None,
+        }
+    }
+}
+
+fn default_mirror_confidence() -> f32 {
+    0.5
 }
 
 /// Matter identity for placeholder scoping (R24). The id is opaque and never

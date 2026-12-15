@@ -110,10 +110,7 @@ impl Extractor for XbergExtractor {
             bytes = doc.content.len(),
             "xberg extraction done"
         );
-        Ok(RawDoc {
-            text: doc.content.clone(),
-            engine: "xberg".to_string(),
-        })
+        Ok(RawDoc::new(doc.content.clone(), "xberg"))
     }
 }
 

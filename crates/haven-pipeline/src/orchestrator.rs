@@ -2,9 +2,8 @@
 //! vault, audit log and reindexer into the M1 flows of PRD chapter 6
 //! (ingest, annotate + delta reindex, policy-gated restore).
 
-use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +20,10 @@ use haven_vault::manifest::{Manifest, ManifestStore};
 use haven_vault::namespace::NamespaceStore;
 
 use crate::detector::{resolve_with_manual_priority, Detector};
+use crate::mirror_state::{
+    safe_relative, write_atomic, MirrorDocumentState, MirrorStateStore, ReviewState, StageState,
+    StageStatus,
+};
 use crate::reindexer::Reindexer;
 use crate::store::DocumentStore;
 use crate::tokenizer::tokenize;
@@ -31,11 +34,20 @@ const MAX_MANUAL_HITS: usize = 64;
 const WITHHELD_IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "heic",
 ];
+const WITHHELD_IMAGE_TEXT: &str = "[Image content withheld by Hacienda.]\n";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MirrorBuildReport {
+    /// Documents with a present, agent-visible output after the build.
     pub mirrored_documents: usize,
+    /// Withheld-image stubs present after the build.
     pub withheld_images: usize,
+    /// Files skipped because their content hash was unchanged.
+    pub unchanged_documents: usize,
+    /// Files (re)processed because they were new or changed.
+    pub changed_documents: usize,
+    /// Documents quarantined after the build (absent from the mirror).
+    pub quarantined_documents: usize,
 }
 
 pub fn now_millis() -> u64 {
@@ -64,12 +76,18 @@ pub struct Pipeline {
     /// Persists the namespace so minted indices survive a gateway restart.
     pub ns_store: Arc<NamespaceStore>,
     pub session: String,
+    /// Confidence floor for publishing to the mirror (HCV2-11). Extraction
+    /// below this value or any resolved detection below it is quarantined.
+    pub mirror_min_confidence: f32,
 }
 
 impl Pipeline {
-    /// Build the first agent-visible mirror as Markdown files in a separate
-    /// tree. Raw paths and content stay in the trusted workspace; the mirror
-    /// receives only extracted, tokenized text and image-withheld stubs.
+    /// Build or incrementally refresh the agent-visible mirror as Markdown
+    /// files in a separate tree. The content-hash cache skips re-extraction
+    /// and re-tokenization of unchanged files; only changed outputs are
+    /// written, each through an atomic rename. Uncertain documents are kept
+    /// out of the mirror and recorded in trusted state until a steward clears
+    /// them (HCV2-11, issue #12).
     pub fn build_mirror(&self, mirror_root: &Path) -> Result<MirrorBuildReport> {
         let mirror_root = if mirror_root.is_absolute() {
             mirror_root.to_path_buf()
@@ -77,45 +95,215 @@ impl Pipeline {
             std::env::current_dir()?.join(mirror_root)
         };
         validate_mirror_root(self.store.root(), &mirror_root)?;
-        let parent = mirror_root
-            .parent()
-            .ok_or_else(|| HavenError::Config("mirror root must have a parent directory".into()))?;
-        fs::create_dir_all(parent)?;
-        let had_empty_root = if mirror_root.exists() {
-            if !mirror_root.is_dir() || fs::read_dir(&mirror_root)?.next().is_some() {
-                return Err(HavenError::Config(
-                    "mirror root must be empty before its first build".into(),
-                ));
+        if mirror_root.exists() && !mirror_root.is_dir() {
+            return Err(HavenError::Config("mirror root is not a directory".into()));
+        }
+        fs::create_dir_all(&mirror_root)?;
+
+        let state_store = self.mirror_state_store();
+        let mut state = state_store.load()?;
+        let sources = self.scan_mirror_sources()?;
+        let mut report = MirrorBuildReport::default();
+        let mut present = HashSet::new();
+        let floor = self.mirror_min_confidence;
+
+        for source in sources {
+            let doc_id = self.store.doc_id_for(&source);
+            present.insert(doc_id.clone());
+            let hash = self.store.fingerprint(&source)?;
+            let previous = state.documents.get(&doc_id).cloned();
+
+            // Unchanged content: reuse the cached result. No extraction, no
+            // detection, no tokenization, no namespace mutation.
+            if let Some(old) = previous.as_ref() {
+                if old.content_hash == hash {
+                    let destination = mirror_root.join(&old.mirror_path);
+                    if is_withheld_image(&source) {
+                        if !destination.exists() {
+                            write_atomic(&destination, WITHHELD_IMAGE_TEXT.as_bytes())?;
+                        }
+                        report.withheld_images += 1;
+                        report.unchanged_documents += 1;
+                        continue;
+                    }
+                    if old.quarantined() {
+                        // Stay absent even across a restart.
+                        remove_if_present(&destination)?;
+                        report.quarantined_documents += 1;
+                        report.unchanged_documents += 1;
+                        continue;
+                    }
+                    if destination.exists() {
+                        report.mirrored_documents += 1;
+                        report.unchanged_documents += 1;
+                        continue;
+                    }
+                    // Output deleted, or a steward cleared a quarantined doc:
+                    // regenerate from the trusted clean copy without going
+                    // back to the raw source.
+                    if let Ok(clean) = self.store.clean_text(&doc_id) {
+                        write_atomic(&destination, clean.as_bytes())?;
+                        report.mirrored_documents += 1;
+                        report.unchanged_documents += 1;
+                        continue;
+                    }
+                    // No trusted clean copy (a failed extraction was cleared):
+                    // fall through to a one-off reprocessing.
+                }
             }
-            true
-        } else {
-            false
-        };
-        let staging_root = parent.join(format!(
-            ".hacienda-mirror-stage-{}-{}",
-            std::process::id(),
-            now_millis()
-        ));
-        validate_mirror_root(self.store.root(), &staging_root)?;
-        fs::create_dir(&staging_root)?;
-        let staged = self.build_mirror_into(&staging_root);
-        let report = match staged {
-            Ok(report) => report,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&staging_root);
-                return Err(error);
+
+            let relative = source.strip_prefix(self.store.root()).map_err(|_| {
+                HavenError::Config("source path escaped the trusted workspace".into())
+            })?;
+            let destination = self.pseudonymized_mirror_path(relative, &mirror_root)?;
+            let mirror_path = mirror_relative(&destination, &mirror_root)?;
+            report.changed_documents += 1;
+
+            // Withheld images are stubs: there is nothing to extract or
+            // tokenize, and their state is explicitly not applicable.
+            if is_withheld_image(&source) {
+                write_atomic(&destination, WITHHELD_IMAGE_TEXT.as_bytes())?;
+                report.withheld_images += 1;
+                state.documents.insert(
+                    doc_id.clone(),
+                    MirrorDocumentState {
+                        doc_id,
+                        content_hash: hash,
+                        extraction: StageState::not_applicable(),
+                        detection: StageState::not_applicable(),
+                        tokenization: StageState::not_applicable(),
+                        review: ReviewState::NotRequired,
+                        mirror_path,
+                    },
+                );
+                continue;
             }
-        };
-        if had_empty_root {
-            if let Err(error) = fs::remove_dir(&mirror_root) {
-                let _ = fs::remove_dir_all(&staging_root);
-                return Err(error.into());
+
+            // Extraction. A failure is quarantine-worthy, never a reason to
+            // echo a source path or an engine error into the mirror/API.
+            let raw = match self.store.read_raw(&source) {
+                Ok(raw) => raw,
+                Err(_) => {
+                    remove_if_present(&destination)?;
+                    report.quarantined_documents += 1;
+                    state.documents.insert(
+                        doc_id.clone(),
+                        MirrorDocumentState {
+                            doc_id,
+                            content_hash: hash,
+                            extraction: StageState::new(
+                                StageStatus::Failed,
+                                self.store.extractor_name(),
+                            ),
+                            detection: StageState::not_applicable(),
+                            tokenization: StageState::not_applicable(),
+                            review: ReviewState::Pending {
+                                reason: "extraction_failed".to_string(),
+                            },
+                            mirror_path,
+                        },
+                    );
+                    continue;
+                }
+            };
+            let extraction_low = raw.confidence < floor || raw.text.trim().is_empty();
+            let mut extraction = StageState::new(
+                if extraction_low {
+                    StageStatus::LowConfidence
+                } else {
+                    StageStatus::Ok
+                },
+                raw.engine.clone(),
+            );
+            extraction.confidence = Some(raw.confidence);
+
+            // Detection. The weakest resolved span decides whether detection
+            // is certain enough to publish; an empty span set is fully sure.
+            let detections = resolve_with_manual_priority(self.detector.detect(&raw.text));
+            let min_score = detections.iter().map(|d| d.score).fold(1.0f32, f32::min);
+            let detection_low = min_score < floor;
+            let mut detection = StageState::new(
+                if detection_low {
+                    StageStatus::LowConfidence
+                } else {
+                    StageStatus::Ok
+                },
+                self.detector.name(),
+            );
+            detection.confidence = Some(min_score);
+
+            // Tokenize into the trusted clean store even when quarantined, so
+            // the steward can review consistent state; nothing is published.
+            let (clean, entries) = {
+                let mut ns = lock(&self.ns);
+                let doc = tokenize(&raw.text, &detections, &self.session, &mut ns, now_millis());
+                self.ns_store.save(&ns)?;
+                (doc.clean_text, doc.entries)
+            };
+            self.store.save_clean(&doc_id, &clean)?;
+            let mut tokenization = StageState::new(StageStatus::Ok, "tokenizer");
+            tokenization.placeholders = entries.len();
+
+            let version = self
+                .manifests
+                .latest_version(&self.session, &doc_id)?
+                .map_or(1, |v| v + 1);
+            self.manifests.save(&Manifest {
+                session: self.session.clone(),
+                doc_id: doc_id.clone(),
+                version,
+                entries: entries.clone(),
+            })?;
+            self.facts.replace_source(&doc_id, &clean);
+            self.reindexer.reindex(&[(doc_id.clone(), clean.clone())]);
+
+            let reason = if extraction_low {
+                Some("extraction_low_confidence")
+            } else if detection_low {
+                Some("detection_low_confidence")
+            } else {
+                None
+            };
+            let review = match reason {
+                Some(reason) => {
+                    remove_if_present(&destination)?;
+                    report.quarantined_documents += 1;
+                    ReviewState::Pending {
+                        reason: reason.to_string(),
+                    }
+                }
+                None => {
+                    write_atomic(&destination, clean.as_bytes())?;
+                    report.mirrored_documents += 1;
+                    ReviewState::NotRequired
+                }
+            };
+
+            state.documents.insert(
+                doc_id.clone(),
+                MirrorDocumentState {
+                    doc_id,
+                    content_hash: hash,
+                    extraction,
+                    detection,
+                    tokenization,
+                    review,
+                    mirror_path,
+                },
+            );
+        }
+
+        // Prune outputs and state for documents that no longer exist in the
+        // trusted source tree. This also removes an output left behind by a
+        // previous version of a document that is now quarantined.
+        for (id, old) in state.documents.iter() {
+            if !present.contains(id) {
+                remove_if_present(&mirror_root.join(&old.mirror_path))?;
             }
         }
-        if let Err(error) = fs::rename(&staging_root, &mirror_root) {
-            let _ = fs::remove_dir_all(&staging_root);
-            return Err(error.into());
-        }
+        state.documents.retain(|id, _| present.contains(id));
+        state_store.save(&state)?;
+
         lock(&self.audit).append(
             "system",
             "mirror_build",
@@ -123,12 +311,66 @@ impl Pipeline {
             &json!({
                 "mirrored_documents": report.mirrored_documents,
                 "withheld_images": report.withheld_images,
+                "unchanged_documents": report.unchanged_documents,
+                "changed_documents": report.changed_documents,
+                "quarantined_documents": report.quarantined_documents,
             }),
         )?;
         Ok(report)
     }
 
-    fn build_mirror_into(&self, mirror_root: &Path) -> Result<MirrorBuildReport> {
+    /// Trusted-side snapshot of per-document stage and review state. Contains
+    /// opaque ids, hashes, statuses and pseudonymized paths only.
+    pub fn mirror_state(&self) -> Result<crate::mirror_state::MirrorState> {
+        self.mirror_state_store().load()
+    }
+
+    /// Clear one quarantined document after an authenticated steward decision
+    /// (the credential check lives in the gateway route). The clearance is
+    /// written to trusted state and the document is published immediately if
+    /// its trusted clean copy is available.
+    pub fn clear_quarantine(&self, mirror_root: &Path, doc_id: &str, actor: &str) -> Result<()> {
+        let mirror_root = if mirror_root.is_absolute() {
+            mirror_root.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(mirror_root)
+        };
+        validate_mirror_root(self.store.root(), &mirror_root)?;
+        let state_store = self.mirror_state_store();
+        let mut state = state_store.load()?;
+        let document = state
+            .documents
+            .get_mut(doc_id)
+            .ok_or_else(|| HavenError::NotFound(doc_id.to_string()))?;
+        if !document.quarantined() {
+            return Err(HavenError::Config(
+                "document is not quarantined".to_string(),
+            ));
+        }
+        document.review = ReviewState::Cleared {
+            by: actor.to_string(),
+            at_ms: now_millis(),
+        };
+        if document.publishable() {
+            if let Ok(clean) = self.store.clean_text(doc_id) {
+                write_atomic(&mirror_root.join(&document.mirror_path), clean.as_bytes())?;
+            }
+        }
+        state_store.save(&state)?;
+        lock(&self.audit).append(
+            actor,
+            "quarantine_clear",
+            Some(doc_id),
+            &json!({ "doc_id": doc_id }),
+        )?;
+        Ok(())
+    }
+
+    fn mirror_state_store(&self) -> MirrorStateStore {
+        MirrorStateStore::new(self.store.root())
+    }
+
+    fn scan_mirror_sources(&self) -> Result<Vec<PathBuf>> {
         let mut pending = vec![self.store.root().to_path_buf()];
         let mut sources = Vec::new();
         while let Some(dir) = pending.pop() {
@@ -151,37 +393,7 @@ impl Pipeline {
             }
         }
         sources.sort();
-
-        let mut report = MirrorBuildReport {
-            mirrored_documents: 0,
-            withheld_images: 0,
-        };
-        for source in sources {
-            let relative = source.strip_prefix(self.store.root()).map_err(|_| {
-                HavenError::Config("source path escaped the trusted workspace".into())
-            })?;
-            let destination = self.pseudonymized_mirror_path(relative, mirror_root)?;
-            let (content, withheld) = if is_withheld_image(&source) {
-                ("[Image content withheld by Hacienda.]\n".to_string(), true)
-            } else {
-                let record = self.ingest_file(&source).map_err(|_| {
-                    HavenError::Upstream(
-                        "mirror build failed; source details are restricted".into(),
-                    )
-                })?;
-                (self.store.clean_text(&record.doc_id)?, false)
-            };
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            write_atomic(&destination, content.as_bytes())?;
-            if withheld {
-                report.withheld_images += 1;
-            } else {
-                report.mirrored_documents += 1;
-            }
-        }
-        Ok(report)
+        Ok(sources)
     }
 
     fn pseudonymized_mirror_path(&self, relative: &Path, mirror_root: &Path) -> Result<PathBuf> {
@@ -425,34 +637,34 @@ fn is_withheld_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| HavenError::Config("mirror file has no parent".into()))?;
-    let mut temporary = path.to_path_buf();
-    let pid = std::process::id();
-    let mut file = None;
-    for attempt in 0..100u32 {
-        temporary.set_extension(format!("tmp-{pid}-{attempt}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(opened) => {
-                file = Some(opened);
-                break;
+/// Remove a mirror output if it is present. Symlinks are never followed
+/// (startup rejects them), and a stale directory is removed wholesale.
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.is_dir() {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Ok(())
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
-    let mut file =
-        file.ok_or_else(|| HavenError::Config("could not reserve mirror temp file".into()))?;
-    file.write_all(content)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, path)?;
-    let _ = fs::File::open(parent).and_then(|directory| directory.sync_all());
-    Ok(())
+}
+
+/// Store the mirror output path relative to its root, validating that it
+/// cannot escape that root when replayed after a restart.
+fn mirror_relative(destination: &Path, mirror_root: &Path) -> Result<String> {
+    let relative = destination
+        .strip_prefix(mirror_root)
+        .map_err(|_| HavenError::Config("mirror output escaped the configured root".into()))?;
+    let rendered = relative.to_string_lossy().into_owned();
+    if !safe_relative(&rendered) {
+        return Err(HavenError::Config(
+            "mirror output path is not a safe relative path".into(),
+        ));
+    }
+    Ok(rendered)
 }

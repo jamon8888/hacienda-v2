@@ -30,6 +30,22 @@ pub struct RawDoc {
     pub text: String,
     /// Short engine tag for provenance (audit payloads, status records).
     pub engine: String,
+    /// Extraction confidence / coverage in `[0.0, 1.0]`. Engines with a
+    /// quality signal (OCR, page coverage) set this; the in-tree text engine
+    /// reports full confidence. Below the mirror floor the document is
+    /// quarantined instead of published (HCV2-11).
+    pub confidence: f32,
+}
+
+impl RawDoc {
+    /// Fully trusted extraction result (confidence 1.0).
+    pub fn new(text: String, engine: impl Into<String>) -> Self {
+        RawDoc {
+            text,
+            engine: engine.into(),
+            confidence: 1.0,
+        }
+    }
 }
 
 /// Extraction engine seam: `read_raw` used to be a hard `DocumentStore`
@@ -68,10 +84,7 @@ impl Extractor for TextExtractor {
                 path.display()
             )));
         }
-        Ok(RawDoc {
-            text: fs::read_to_string(path)?,
-            engine: "text".to_string(),
-        })
+        Ok(RawDoc::new(fs::read_to_string(path)?, "text"))
     }
 }
 
@@ -134,6 +147,14 @@ impl DocumentStore {
 
     pub fn doc_id_for(&self, path: &Path) -> String {
         doc_id_for(path)
+    }
+
+    /// Content fingerprint of a source file. The incremental mirror stores
+    /// only this digest (never the source path or its bytes) so unchanged
+    /// files can be skipped without re-extraction or re-tokenization.
+    pub fn fingerprint(&self, path: &Path) -> Result<String> {
+        let bytes = fs::read(path)?;
+        Ok(hex::encode(Sha256::digest(&bytes)))
     }
 
     /// Read raw text through the configured engine (the xberg seam).
@@ -263,10 +284,10 @@ mod tests {
         }
 
         fn read_raw(&self, path: &Path) -> Result<RawDoc> {
-            Ok(RawDoc {
-                text: fs::read_to_string(path)?.to_uppercase(),
-                engine: "upper".to_string(),
-            })
+            Ok(RawDoc::new(
+                fs::read_to_string(path)?.to_uppercase(),
+                "upper",
+            ))
         }
     }
 
