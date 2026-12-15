@@ -20,7 +20,8 @@
 #     file. The live-config check is a canary that discards file contents
 #     instead of printing them, so a leak could not reach the report.
 #   * On exit only the directories, files and listeners this script created are
-#     removed.
+#     removed, including the scratch work directory that holds the throwaway
+#     CODEX_HOME, the stub and its request log.
 #
 # Usage:
 #   ./scripts/codex-desktop-policy-probe.sh [--out REPORT.md] [--no-gateway-check]
@@ -100,7 +101,8 @@ cleanup() {
   for pid in "$HTTP_PID" "$STUB_PID"; do
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   done
-  rm -rf "$CODEX_HOME_DIR" "$MATTER_ROOT" "$TMPDIR_CANARY"
+  # The work dir holds the throwaway CODEX_HOME, the stub and its request log.
+  rm -rf "$WORK_DIR" "$MATTER_ROOT" "$TMPDIR_CANARY"
 }
 trap cleanup EXIT
 

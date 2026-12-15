@@ -106,6 +106,9 @@ Safety properties enforced by construction and asserted by the test harness:
 - No agent command ever targets the live config or any real credential file.
 - The agent's own reads of originals/vault/keys are asserted both "denied" and
   "synthetic secret not present in the captured output".
+- On exit the probe removes its scratch work directory (which holds the
+  throwaway `CODEX_HOME`, the stub and the stub request log) as well as the
+  matter tree; the harness fails if a new scratch directory is left behind.
 
 ## Observed behaviour
 
@@ -274,6 +277,7 @@ user config. Human decision HCV2-05 and the Windows/Claude gates remain open.
 ```
 
 The harness exits non-zero on any `FAIL` verdict, on a missing required check,
-if synthetic matter content appears in a report, or if the probe leaves its
-matter tree behind. Last run on the recorded environment: `95 passed, 0 failed`
-(full) and `69 passed, 0 failed` (`--no-gateway-check`).
+if synthetic matter content appears in a report, if the live config statement
+is missing, or if the probe leaves its matter tree or scratch work directory
+behind. Last run on the recorded environment: `96 passed, 0 failed`
+(full) and `70 passed, 0 failed` (`--no-gateway-check`).

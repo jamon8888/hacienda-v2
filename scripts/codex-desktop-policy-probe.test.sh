@@ -18,6 +18,9 @@ EMBEDDED_CLI="$DESKTOP_APP/Contents/Resources/codex-cli/CodexCLI.app/Contents/Ma
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/haven-codex-probe-test.XXXXXX")"
 OUT_FILE="${WORK}/report.md"
 trap 'rm -rf "$WORK"' EXIT
+# Scratch dirs the probe itself must clean up; snapshot before the runs so we can
+# tell a newly leaked directory from one another run may have left behind.
+PROBE_SCRATCH_BEFORE="$(ls -d "${TMPDIR:-/tmp}"/haven-codex-probe.* 2>/dev/null | sort || true)"
 
 FORWARD=()
 for arg in "$@"; do
@@ -217,6 +220,17 @@ if [ -n "$CLI_BIN" ] && [ -x "$EMBEDDED_CLI" ]; then
   else
     bad "Desktop report still claims an untested GUI surface"
   fi
+fi
+
+# Scratch-dir hygiene: every probe run must remove the work dir it created.
+PROBE_SCRATCH_AFTER="$(ls -d "${TMPDIR:-/tmp}"/haven-codex-probe.* 2>/dev/null | sort || true)"
+leaked_scratch="$(comm -13 \
+  <(printf '%s\n' "$PROBE_SCRATCH_BEFORE") \
+  <(printf '%s\n' "$PROBE_SCRATCH_AFTER") | grep -v '^$' || true)"
+if [ -z "$leaked_scratch" ]; then
+  ok "probe removed every scratch directory it created"
+else
+  bad "probe left scratch directories behind: $(printf '%s' "$leaked_scratch" | tr '\n' ' ')"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
