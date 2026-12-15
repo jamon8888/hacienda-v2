@@ -1,0 +1,26 @@
+From: Jean Dupont <jean.dupont@example.fr>
+To: Maitre Claire Martin <claire.martin@example.fr>
+Subject: Dossier Dupont - piece jointe RIB
+Date: Tue, 10 Dec 2024 09:30:00 +0100
+Message-ID: <abc123@example.fr>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+--BOUNDARY
+Content-Type: text/plain; charset="utf-8"
+
+Bonjour Maitre Martin,
+
+Veuillez trouver ci-joint le RIB de Jean Dupont (FR76 3000 4000 5000 0001 2345 678).
+
+Cordialement,
+Jean
+
+--BOUNDARY
+Content-Type: application/pdf; name="rib-jean-dupont.pdf"
+Content-Disposition: attachment; filename="rib-jean-dupont.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgZmFrZSBhdHRhY2htZW50IGJ5dGVzIEhBVkVORkFLRUFUVEFDSE1FTlRCWVRFUw==
+
+--BOUNDARY--

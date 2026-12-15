@@ -24,9 +24,11 @@ pub mod gliner;
 #[cfg(feature = "gliner")]
 pub mod gliner_onnx;
 pub mod legal;
+pub mod mirror_state;
 pub mod orchestrator;
 pub mod qwen;
 pub mod reindexer;
+pub mod sanitize;
 pub mod store;
 pub mod tokenizer;
 #[cfg(feature = "xberg")]
@@ -40,9 +42,13 @@ pub use facts::{AnswerStatus, Fact, FactStore};
 pub use gliner::{GlinerDetector, GlinerSpan, SpanSource};
 #[cfg(feature = "gliner")]
 pub use gliner_onnx::OnnxGliner;
+pub use mirror_state::{
+    MirrorDocumentState, MirrorState, MirrorStateStore, ReviewState, StageState, StageStatus,
+};
 pub use orchestrator::{now_millis, Pipeline};
 pub use qwen::QwenIndex;
 pub use reindexer::{LoggingReindexer, Reindexer};
+pub use sanitize::{is_unsupported_document, screen, ATTACHMENT_STUB, IMAGE_STUB};
 pub use store::{DocumentRecord, DocumentStore, Extractor, RawDoc, TextExtractor};
 pub use tokenizer::{restore, restore_checked, tokenize, CleanDoc};
 #[cfg(feature = "xberg")]
