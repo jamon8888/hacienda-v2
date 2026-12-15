@@ -1536,6 +1536,7 @@ name = "haven-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "haven-common",
  "haven-pipeline",
  "haven-vault",
