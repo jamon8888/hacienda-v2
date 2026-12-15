@@ -93,9 +93,7 @@ impl QwenIndex {
             .enumerate()
             .map(|(i, v)| (dot(&qvec, v), i))
             .collect();
-        scored.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let hits: Vec<Value> = scored
             .into_iter()
             .take(k)
@@ -128,7 +126,10 @@ fn run_worker(
     rx: Receiver<(String, String)>,
     data: Arc<Mutex<IndexData>>,
 ) {
-    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             tracing::error!(error = %e, "qwen worker runtime failed to start");
@@ -224,7 +225,10 @@ pub(crate) async fn embed(
         body["model"] = json!(model);
     }
     let builder = http.post(&url).json(&body);
-    let resp = builder.send().await.map_err(|e| HavenError::Upstream(e.to_string()))?;
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| HavenError::Upstream(e.to_string()))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(HavenError::Upstream(format!(
@@ -242,21 +246,25 @@ pub(crate) async fn embed(
     let mut out: Vec<(usize, Vec<f32>)> = rows
         .iter()
         .map(|row| {
-            let idx = row
-                .get("index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
+            let idx = row.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
             let emb = row
                 .get("embedding")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_f64)
+                        .map(|x| x as f32)
+                        .collect()
+                })
                 .unwrap_or_default();
             (idx, emb)
         })
         .collect();
     out.sort_by_key(|(i, _)| *i);
     if out.len() != texts.len() || out.iter().any(|(_, v)| v.is_empty()) {
-        return Err(HavenError::Upstream("embeddings response incomplete".into()));
+        return Err(HavenError::Upstream(
+            "embeddings response incomplete".into(),
+        ));
     }
     Ok(out.into_iter().map(|(_, v)| v).collect())
 }
@@ -310,8 +318,7 @@ fn persist(dir: &Path, data: &IndexData) -> Result<()> {
 fn load(dir: &Path) -> Result<IndexData> {
     let meta_raw = fs::read(dir.join(META_FILE))
         .map_err(|e| HavenError::NotFound(format!("{}: {e}", dir.display())))?;
-    let meta: Value =
-        serde_json::from_slice(&meta_raw).map_err(HavenError::Json)?;
+    let meta: Value = serde_json::from_slice(&meta_raw).map_err(HavenError::Json)?;
     if meta.get("magic").and_then(Value::as_str) != Some(MAGIC) {
         return Err(HavenError::Config("index meta: bad magic".into()));
     }
@@ -325,10 +332,12 @@ fn load(dir: &Path) -> Result<IndexData> {
         serde_json::from_value(meta.get("snippets").cloned().unwrap_or(json!([])))
             .map_err(HavenError::Json)?;
     if ids.len() != snippets.len() {
-        return Err(HavenError::Config("index meta: ids/snippets mismatch".into()));
+        return Err(HavenError::Config(
+            "index meta: ids/snippets mismatch".into(),
+        ));
     }
-    let raw = fs::read(dir.join(VEC_FILE))
-        .map_err(|e| HavenError::NotFound(format!("vectors: {e}")))?;
+    let raw =
+        fs::read(dir.join(VEC_FILE)).map_err(|e| HavenError::NotFound(format!("vectors: {e}")))?;
     let expected = ids.len() * dim;
     if raw.len() != expected * 4 {
         return Err(HavenError::Config(format!(
@@ -348,7 +357,12 @@ fn load(dir: &Path) -> Result<IndexData> {
                 .collect(),
         );
     }
-    Ok(IndexData { dim, ids, snippets, vecs })
+    Ok(IndexData {
+        dim,
+        ids,
+        snippets,
+        vecs,
+    })
 }
 
 #[cfg(test)]
@@ -432,12 +446,11 @@ mod tests {
 
     fn content_length(data: &[u8]) -> Option<usize> {
         let head = String::from_utf8_lossy(data);
-        head.split("\r\n")
-            .find_map(|l| {
-                l.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-            })
+        head.split("\r\n").find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
     }
 
     fn test_cfg(addr: &std::net::SocketAddr) -> SearchConfig {
@@ -498,18 +511,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(meta_path.exists(), "index never persisted");
-        let meta: Value = serde_json::from_slice(&std::fs::read(&meta_path).expect("read"))
-            .expect("meta json");
+        let meta: Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).expect("read")).expect("meta json");
         assert_eq!(meta["magic"], MAGIC);
         assert_eq!(meta["ids"].as_array().expect("ids").len(), 2);
 
         // search ranks docA first for "retainer"; snippet keeps placeholders
         let http = reqwest::Client::new();
-        let res = index.search(&http, &cfg, "retainer", 2).await.expect("search");
+        let res = index
+            .search(&http, &cfg, "retainer", 2)
+            .await
+            .expect("search");
         let hits = res["hits"].as_array().expect("hits");
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0]["doc_id"], "docA");
-        assert!(hits[0]["snippet"].as_str().expect("snippet").contains("<Email_0>"));
+        assert!(hits[0]["snippet"]
+            .as_str()
+            .expect("snippet")
+            .contains("<Email_0>"));
         let _ = flipped.load(Ordering::SeqCst);
     }
 }

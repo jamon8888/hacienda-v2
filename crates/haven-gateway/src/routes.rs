@@ -58,7 +58,11 @@ async fn auth(State(state): State<Shared>, req: Request, next: Next) -> Response
         .map(|v| v == expected)
         .unwrap_or(false);
     if !ok {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        )
+            .into_response();
     }
     next.run(req).await
 }
@@ -123,7 +127,9 @@ struct ScanReq {
 async fn scan(State(st): State<Shared>, Json(req): Json<ScanReq>) -> Result<Json<Value>, ApiError> {
     let dir = req.path.as_ref().map(std::path::PathBuf::from);
     let documents = st.pipeline.ingest_dir(dir.as_deref())?;
-    Ok(Json(json!({ "scanned": documents.len(), "documents": documents })))
+    Ok(Json(
+        json!({ "scanned": documents.len(), "documents": documents }),
+    ))
 }
 
 async fn documents(State(st): State<Shared>) -> Result<Json<Value>, ApiError> {
@@ -259,7 +265,9 @@ async fn restore(
             Ok(Json(json!({ "kinds": kinds })))
         }
         RestoreMode::Full => {
-            let map = st.pipeline.restore(surface, &req.doc_id, req.version, &req.placeholders)?;
+            let map = st
+                .pipeline
+                .restore(surface, &req.doc_id, req.version, &req.placeholders)?;
             Ok(Json(json!({ "restored": map })))
         }
     }
@@ -334,10 +342,7 @@ fn default_ask_k() -> usize {
 /// (`search.answers_url`) answers ONLY from them or abstains. Every
 /// failure degrades to `UNKNOWN` - never an error page, never a guess,
 /// never an egress. Audit stores the question length only.
-async fn ask(
-    State(st): State<Shared>,
-    Json(req): Json<AskReq>,
-) -> Result<Json<Value>, ApiError> {
+async fn ask(State(st): State<Shared>, Json(req): Json<AskReq>) -> Result<Json<Value>, ApiError> {
     let (facts, retrieval_note) = match st
         .search
         .search(&st.http, &st.config.search, &req.question, req.k)
@@ -348,9 +353,7 @@ async fn ask(
     };
     let answer =
         haven_pipeline::facts::answer(&st.http, &st.config.search, &req.question, &facts).await;
-    let reason = answer
-        .reason
-        .or(retrieval_note);
+    let reason = answer.reason.or(retrieval_note);
     lock(&st.pipeline.audit).append(
         "user",
         "ask",
@@ -410,7 +413,10 @@ async fn list_facts(
     State(st): State<Shared>,
     Query(q): Query<FactsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let (total, facts) = st.pipeline.facts.list(q.offset.unwrap_or(0), q.limit.unwrap_or(100));
+    let (total, facts) = st
+        .pipeline
+        .facts
+        .list(q.offset.unwrap_or(0), q.limit.unwrap_or(100));
     lock(&st.pipeline.audit).append(
         "user",
         "facts_list",

@@ -172,7 +172,10 @@ mod tests {
         let text = "Marie Dupont +33612345678 1990-12-31 xxxxxxxx yyyyyy";
         let d = det.detect(text);
         let kinds: Vec<EntityKind> = d.iter().map(|x| x.kind).collect();
-        assert_eq!(kinds, vec![EntityKind::Person, EntityKind::Phone, EntityKind::Dob]);
+        assert_eq!(
+            kinds,
+            vec![EntityKind::Person, EntityKind::Phone, EntityKind::Dob]
+        );
         assert!(matches!(d[0].recognizer, Recognizer::GliNER(_)));
         assert_eq!(&text[d[0].start..d[0].end], "Marie Dupont");
     }
@@ -209,7 +212,9 @@ mod tests {
             }
 
             fn spans(&self, _: &str, _: &[&str], _: f32) -> Result<Vec<GlinerSpan>> {
-                Err(haven_common::error::HavenError::Config("model exploded".into()))
+                Err(haven_common::error::HavenError::Config(
+                    "model exploded".into(),
+                ))
             }
         }
         let det = GlinerDetector::new(Box::new(Boom), 0.5);

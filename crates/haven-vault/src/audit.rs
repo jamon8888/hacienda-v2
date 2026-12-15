@@ -83,8 +83,10 @@ impl AuditLog {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let rec: AuditRecord = serde_json::from_str(&line)
-                    .map_err(|_| HavenError::AuditChainBroken { seq: (idx + 1) as u64 })?;
+                let rec: AuditRecord =
+                    serde_json::from_str(&line).map_err(|_| HavenError::AuditChainBroken {
+                        seq: (idx + 1) as u64,
+                    })?;
                 if !rec.integrity_ok() {
                     return Err(HavenError::AuditChainBroken { seq: rec.seq });
                 }
@@ -95,7 +97,10 @@ impl AuditLog {
                 last = Some(rec);
             }
         }
-        Ok(AuditLog { path: path.to_path_buf(), last })
+        Ok(AuditLog {
+            path: path.to_path_buf(),
+            last,
+        })
     }
 
     /// Append one record; the payload hash commits to the JSON payload.
@@ -121,13 +126,23 @@ impl AuditLog {
                 .unwrap_or_else(|| GENESIS.to_string()),
             hash: String::new(),
         };
-        let rec = AuditRecord { hash: rec.compute_hash(), ..rec };
+        let rec = AuditRecord {
+            hash: rec.compute_hash(),
+            ..rec
+        };
 
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
-        writeln!(file, "{}", serde_json::to_string(&rec).map_err(HavenError::Json)?)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(&rec).map_err(HavenError::Json)?
+        )?;
         self.last = Some(rec.clone());
         Ok(rec)
     }
@@ -161,17 +176,31 @@ mod tests {
     use serde_json::json;
 
     fn tmp_path(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("haven-audit-{tag}-{}-{}.jsonl",
-            std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos()))
+        std::env::temp_dir().join(format!(
+            "haven-audit-{tag}-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ))
     }
 
     #[test]
     fn append_and_verify_chain() {
         let path = tmp_path("ok");
         let mut log = AuditLog::open(&path).expect("open");
-        log.append("system", "ingest", Some("doc1"), &json!({"placeholders": 3})).expect("append");
-        log.append("user", "annotate", Some("doc1"), &json!({"kind": "person"})).expect("append");
-        log.append("user", "restore", None, &json!({"n": 1})).expect("append");
+        log.append(
+            "system",
+            "ingest",
+            Some("doc1"),
+            &json!({"placeholders": 3}),
+        )
+        .expect("append");
+        log.append("user", "annotate", Some("doc1"), &json!({"kind": "person"}))
+            .expect("append");
+        log.append("user", "restore", None, &json!({"n": 1}))
+            .expect("append");
         AuditLog::verify(&path).expect("chain valid");
         let recs = log.records().expect("records");
         assert_eq!(recs.len(), 3);
@@ -182,8 +211,10 @@ mod tests {
     fn tampering_is_detected() {
         let path = tmp_path("tamper");
         let mut log = AuditLog::open(&path).expect("open");
-        log.append("system", "ingest", None, &json!({"a": 1})).expect("append");
-        log.append("system", "ingest", None, &json!({"a": 2})).expect("append");
+        log.append("system", "ingest", None, &json!({"a": 1}))
+            .expect("append");
+        log.append("system", "ingest", None, &json!({"a": 2}))
+            .expect("append");
         // Simulate an attacker editing the first record's payload in place.
         let body = std::fs::read_to_string(&path).expect("read");
         let tampered = body.replace("\"a\":1", "\"a\":999");

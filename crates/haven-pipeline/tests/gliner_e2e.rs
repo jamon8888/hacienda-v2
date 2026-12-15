@@ -28,9 +28,7 @@ fn model_dir() -> PathBuf {
 fn onnx_gliner_detects_english_pii() {
     let src = OnnxGliner::open(&model_dir()).expect("open model dir");
     let text = "Mail ada@example.invalid from Marie Dupont.";
-    let spans = src
-        .spans(text, &["email", "person"], 0.5)
-        .expect("spans");
+    let spans = src.spans(text, &["email", "person"], 0.5).expect("spans");
     let slices: Vec<&str> = spans.iter().map(|s| &text[s.start..s.end]).collect();
     assert!(
         slices.iter().any(|s| s.contains("ada@example.invalid")),
@@ -46,7 +44,8 @@ fn onnx_gliner_detects_english_pii() {
 #[ignore = "same requirements"]
 fn onnx_gliner_detects_french_pii() {
     let src = OnnxGliner::open(&model_dir()).expect("open model dir");
-    let text = "Marie Dupont habite 12 rue de Lyon et son IBAN est FR76 3000 6000 0112 3456 7890 189.";
+    let text =
+        "Marie Dupont habite 12 rue de Lyon et son IBAN est FR76 3000 6000 0112 3456 7890 189.";
     let spans = src
         .spans(text, &["person", "address", "iban"], 0.5)
         .expect("spans");

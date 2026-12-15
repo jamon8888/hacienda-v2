@@ -7,12 +7,12 @@ cd "$repo_root"
 case "${1:-full}" in
   quick)
     cargo fmt --all -- --check
-    cargo check --workspace
+    cargo check --locked --workspace
     ;;
   full)
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets -- -D warnings
-    cargo test --workspace
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo test --locked --workspace
     ;;
   -h|--help)
     printf 'Usage: %s [quick|full]\n' "$0"

@@ -7,8 +7,8 @@
 
 use regex::Regex;
 
-use haven_common::model::{Detection, EntityKind, Recognizer};
 use haven_common::error::{HavenError, Result};
+use haven_common::model::{Detection, EntityKind, Recognizer};
 
 pub trait Detector: Send + Sync {
     fn detect(&self, text: &str) -> Vec<Detection>;
@@ -27,10 +27,7 @@ pub fn iban_valid(raw: &str) -> bool {
     if !(15..=34).contains(&n) || !clean.chars().all(|c| c.is_ascii_alphanumeric()) {
         return false;
     }
-    let rearranged: String = clean[4..]
-        .chars()
-        .chain(clean[..4].chars())
-        .collect();
+    let rearranged: String = clean[4..].chars().chain(clean[..4].chars()).collect();
     let mut rem: u32 = 0;
     for ch in rearranged.chars() {
         let v = if ch.is_ascii_digit() {
@@ -97,12 +94,36 @@ struct PackSpec<'a> {
 impl Detector for RulePacks {
     fn detect(&self, text: &str) -> Vec<Detection> {
         let specs = [
-            PackSpec { kind: EntityKind::Email, pack: "email", score: 0.97, re: &self.email, validate: &|_| true },
-            PackSpec { kind: EntityKind::Iban, pack: "iban", score: 0.97, re: &self.iban, validate: &iban_valid },
+            PackSpec {
+                kind: EntityKind::Email,
+                pack: "email",
+                score: 0.97,
+                re: &self.email,
+                validate: &|_| true,
+            },
+            PackSpec {
+                kind: EntityKind::Iban,
+                pack: "iban",
+                score: 0.97,
+                re: &self.iban,
+                validate: &iban_valid,
+            },
             // Phone is a heuristic digit-run matcher (may hit order numbers);
             // the specificity ordering in resolve() keeps it last.
-            PackSpec { kind: EntityKind::Phone, pack: "phone", score: 0.60, re: &self.phone, validate: &|_| true },
-            PackSpec { kind: EntityKind::Dob, pack: "dob", score: 0.90, re: &self.dob, validate: &|_| true },
+            PackSpec {
+                kind: EntityKind::Phone,
+                pack: "phone",
+                score: 0.60,
+                re: &self.phone,
+                validate: &|_| true,
+            },
+            PackSpec {
+                kind: EntityKind::Dob,
+                pack: "dob",
+                score: 0.90,
+                re: &self.dob,
+                validate: &|_| true,
+            },
         ];
         let mut out = Vec::new();
         for spec in &specs {
@@ -186,11 +207,7 @@ pub fn resolve_with_manual_priority(detections: Vec<Detection>) -> Vec<Detection
         kept.push(d);
     }
     // Manual spans evict any overlapping automatic spans, then join the set.
-    kept.retain(|d| {
-        !manual
-            .iter()
-            .any(|m| d.start < m.end && m.start < d.end)
-    });
+    kept.retain(|d| !manual.iter().any(|m| d.start < m.end && m.start < d.end));
     kept.extend(manual);
     kept.sort_by_key(|d| d.start);
     kept
@@ -224,8 +241,14 @@ mod tests {
             .filter(|x| x.kind == EntityKind::Iban)
             .map(|x| &text[x.start..x.end])
             .collect();
-        assert!(ibans.iter().any(|s| s.contains("WEST")), "spaced form missed: {ibans:?}");
-        assert!(ibans.contains(&"GB82WEST12345698765432"), "contiguous form missed: {ibans:?}");
+        assert!(
+            ibans.iter().any(|s| s.contains("WEST")),
+            "spaced form missed: {ibans:?}"
+        );
+        assert!(
+            ibans.contains(&"GB82WEST12345698765432"),
+            "contiguous form missed: {ibans:?}"
+        );
     }
 
     #[test]
@@ -282,9 +305,18 @@ mod tests {
         let text = "Mail ada@example.invalid from Marie Dupont";
         let resolved = resolve_with_manual_priority(ens.detect(text));
         let kinds: Vec<EntityKind> = resolved.iter().map(|x| x.kind).collect();
-        assert!(kinds.contains(&EntityKind::Email), "rules layer lost: {kinds:?}");
-        assert!(kinds.contains(&EntityKind::Person), "neural layer lost: {kinds:?}");
-        let person = resolved.iter().find(|x| x.kind == EntityKind::Person).expect("person");
+        assert!(
+            kinds.contains(&EntityKind::Email),
+            "rules layer lost: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&EntityKind::Person),
+            "neural layer lost: {kinds:?}"
+        );
+        let person = resolved
+            .iter()
+            .find(|x| x.kind == EntityKind::Person)
+            .expect("person");
         assert_eq!(&text[person.start..person.end], "Marie Dupont");
     }
 

@@ -245,7 +245,8 @@ impl OnnxGliner {
 
         // decode per label: sigmoid, threshold, flat-NER suppression
         let mut out = Vec::new();
-        for ci in 0..c {            let mut cands: Vec<(f32, usize, usize)> = Vec::new();
+        for ci in 0..c {
+            let mut cands: Vec<(f32, usize, usize)> = Vec::new();
             for i in 0..n_text {
                 for w in 0..k {
                     let j = i + w;

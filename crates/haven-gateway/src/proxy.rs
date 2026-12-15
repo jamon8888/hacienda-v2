@@ -94,10 +94,17 @@ async fn pass(
 
     // 1) tokenize every string in the request body
     let mut entries: Vec<ManifestEntry> = Vec::new();
-    tokenize_value(body, st.pipeline.detector.as_ref(), &st.pipeline.ns, &mut entries);
+    tokenize_value(
+        body,
+        st.pipeline.detector.as_ref(),
+        &st.pipeline.ns,
+        &mut entries,
+    );
 
     let doc_id = hex::encode(Sha256::digest(
-        serde_json::to_vec(body).map_err(HavenError::Json)?.as_slice(),
+        serde_json::to_vec(body)
+            .map_err(HavenError::Json)?
+            .as_slice(),
     ))[..16]
         .to_string();
 
@@ -133,8 +140,7 @@ async fn pass(
         .send()
         .await
         .map_err(|e| HavenError::Upstream(e.to_string()))?;
-    let status =
-        StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut out: Value = resp
         .json()
         .await
@@ -242,7 +248,10 @@ mod tests {
             body["messages"][0]["content"],
             "Mail ada@example.invalid about GB82 WEST 1234 5698 7654 32"
         );
-        assert_eq!(body["messages"][1]["content"][0]["text"], "reach billing@example.invalid");
+        assert_eq!(
+            body["messages"][1]["content"][0]["text"],
+            "reach billing@example.invalid"
+        );
     }
 
     #[test]

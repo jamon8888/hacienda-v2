@@ -51,11 +51,14 @@ fn heading_kind(line: &str) -> Option<Heading> {
         ("sous-section", 6usize),
     ] {
         if lower.starts_with(kw)
-            && t[kw.len()..]
-                .trim_start()
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_punctuation() || c.is_numeric() || c == 'i' || c == 'v' || c == 'x' || c.is_uppercase())
+            && t[kw.len()..].trim_start().chars().next().is_some_and(|c| {
+                c.is_ascii_punctuation()
+                    || c.is_numeric()
+                    || c == 'i'
+                    || c == 'v'
+                    || c == 'x'
+                    || c.is_uppercase()
+            })
         {
             return Some(Heading::Structural(rank));
         }
@@ -65,7 +68,10 @@ fn heading_kind(line: &str) -> Option<Heading> {
         return Some(Heading::Leaf);
     }
     // numbered items: "1." / "12.3." / "1.1 -" / "2)"
-    let head: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ' ' || *c == ')').collect();
+    let head: String = t
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ' ' || *c == ')')
+        .collect();
     let core = head.trim();
     if (core.ends_with('.') || core.ends_with(')'))
         && core.chars().any(|c| c.is_ascii_digit())
@@ -97,7 +103,10 @@ pub fn passages(text: &str, max_chars: usize) -> Vec<Passage> {
     let mut leaf: Option<String> = None;
     let mut body = String::new();
     let mut out: Vec<Passage> = Vec::new();
-    let flush = |out: &mut Vec<Passage>, stack: &[(usize, String)], leaf: &Option<String>, body: &mut String| {
+    let flush = |out: &mut Vec<Passage>,
+                 stack: &[(usize, String)],
+                 leaf: &Option<String>,
+                 body: &mut String| {
         if body.trim().is_empty() {
             return;
         }
@@ -112,10 +121,16 @@ pub fn passages(text: &str, max_chars: usize) -> Vec<Passage> {
         };
         if body.chars().count() >= max_chars {
             for part in split_long(body, max_chars) {
-                out.push(Passage { anchor: anchor.clone(), text: part });
+                out.push(Passage {
+                    anchor: anchor.clone(),
+                    text: part,
+                });
             }
         } else {
-            out.push(Passage { anchor, text: std::mem::take(body) });
+            out.push(Passage {
+                anchor,
+                text: std::mem::take(body),
+            });
         }
         body.clear();
     };
@@ -147,18 +162,27 @@ fn window_fallback(text: &str, max_chars: usize) -> Vec<Passage> {
     let mut cur = String::new();
     for sentence in split_sentences(text) {
         if !cur.is_empty() && cur.chars().count() + sentence.chars().count() > max_chars {
-            out.push(Passage { anchor: String::new(), text: std::mem::take(&mut cur) });
+            out.push(Passage {
+                anchor: String::new(),
+                text: std::mem::take(&mut cur),
+            });
         }
         cur.push_str(&sentence);
         if cur.chars().count() >= max_chars {
             for part in split_long(&cur, max_chars) {
-                out.push(Passage { anchor: String::new(), text: part });
+                out.push(Passage {
+                    anchor: String::new(),
+                    text: part,
+                });
             }
             cur.clear();
         }
     }
     if !cur.trim().is_empty() {
-        out.push(Passage { anchor: String::new(), text: cur });
+        out.push(Passage {
+            anchor: String::new(),
+            text: cur,
+        });
     }
     out
 }
@@ -219,14 +243,21 @@ mod tests {
     fn articles_carry_structural_anchors() {
         let p = passages(CODE, 4000);
         assert_eq!(p.len(), 2, "two articles, one passage each: {p:?}");
-        assert_eq!(p[0].anchor, "TITRE I › DISPOSITIONS GÉNÉRALES › Chapitre 1er › Article 1");
+        assert_eq!(
+            p[0].anchor,
+            "TITRE I › DISPOSITIONS GÉNÉRALES › Chapitre 1er › Article 1"
+        );
         assert!(p[0].text.contains("volonté générale"));
-        assert_eq!(p[1].anchor, "TITRE I › DISPOSITIONS GÉNÉRALES › Chapitre 1er › Article 2");
+        assert_eq!(
+            p[1].anchor,
+            "TITRE I › DISPOSITIONS GÉNÉRALES › Chapitre 1er › Article 2"
+        );
     }
 
     #[test]
     fn oversized_article_splits_on_sentences() {
-        let long_body = "Article 1\n".to_string() + &"Le contrat produit ses effets entre les parties. ".repeat(60);
+        let long_body = "Article 1\n".to_string()
+            + &"Le contrat produit ses effets entre les parties. ".repeat(60);
         let p = passages(&long_body, 400);
         assert!(p.len() >= 3, "expected several parts: {}", p.len());
         assert!(p.iter().all(|x| x.text.chars().count() <= 600));
