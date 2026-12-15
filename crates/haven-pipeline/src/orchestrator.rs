@@ -15,6 +15,7 @@ use haven_common::model::{Detection, EntityKind, Recognizer};
 use haven_common::session::SessionNS;
 use haven_vault::audit::AuditLog;
 use haven_vault::manifest::{Manifest, ManifestStore};
+use haven_vault::namespace::NamespaceStore;
 
 use crate::detector::{resolve_with_manual_priority, Detector};
 use crate::reindexer::Reindexer;
@@ -48,13 +49,15 @@ pub struct Pipeline {
     pub facts: Arc<crate::facts::FactStore>,
     pub audit: Arc<Mutex<AuditLog>>,
     pub ns: Arc<Mutex<SessionNS>>,
+    /// Persists the namespace so minted indices survive a gateway restart.
+    pub ns_store: Arc<NamespaceStore>,
     pub session: String,
-}
+    }
 
 impl Pipeline {
     /// Ingest every supported file under the workspace root (or an
     /// explicit directory).
-    pub fn ingest_dir(&self, dir: Option<&Path>) -> Result<Vec<crate::store::DocumentRecord>> {
+    pub fn ingest_dir(&mut self, dir: Option<&Path>) -> Result<Vec<crate::store::DocumentRecord>> {
         let paths = match dir {
             Some(d) => self.store.scan_under(d)?,
             None => self.store.scan()?,
@@ -79,7 +82,8 @@ impl Pipeline {
         let doc_id = self.store.doc_id_for(path);
         let (clean, entries, n_dets) = {
             let mut ns = lock(&self.ns);
-            let doc = tokenize(&raw, &detections, &self.session, &mut ns, now_millis());
+            let doc = tokenize(&raw, &detections, &self.session, &mut ns, now_millis(), Some(ref mut self.lexicon));
+            self.ns_store.save(&ns)?;
             (doc.clean_text, doc.entries, detections.len())
         };
         let version = self
@@ -93,9 +97,9 @@ impl Pipeline {
             entries: entries.clone(),
         })?;
         self.store.save_clean(&doc_id, &clean)?;
-        let rec = self
-            .store
-            .write_status(path, &doc_id, "indexed", n_dets, entries.len(), version)?;
+        let rec =
+            self.store
+                .write_status(path, &doc_id, "indexed", n_dets, entries.len(), version)?;
         lock(&self.audit).append(
             "system",
             "ingest",
@@ -159,7 +163,8 @@ impl Pipeline {
         let resolved = resolve_with_manual_priority(detections);
         let (clean, entries) = {
             let mut ns = lock(&self.ns);
-            let doc = tokenize(&raw, &resolved, &self.session, &mut ns, now_millis());
+            let doc = tokenize(&raw, &resolved, &self.session, &mut ns, now_millis(), Some(ref mut self.lexicon));
+            self.ns_store.save(&ns)?;
             (doc.clean_text, doc.entries)
         };
         let version = self
@@ -173,9 +178,14 @@ impl Pipeline {
             entries: entries.clone(),
         })?;
         self.store.save_clean(doc_id, &clean)?;
-        let rec = self
-            .store
-            .write_status(&path, doc_id, "annotated", resolved.len(), entries.len(), version)?;
+        let rec = self.store.write_status(
+            &path,
+            doc_id,
+            "annotated",
+            resolved.len(),
+            entries.len(),
+            version,
+        )?;
         lock(&self.audit).append(
             "user",
             "annotate",
@@ -212,7 +222,22 @@ impl Pipeline {
                 .latest_version(&self.session, doc_id)?
                 .ok_or_else(|| HavenError::NotFound(doc_id.to_string()))?,
         };
-        let map = self.manifests.restore(&self.session, doc_id, v, requested)?;
+        let map = match self.manifests.restore(&self.session, doc_id, v, requested) {
+            Ok(map) => map,
+            Err(HavenError::RestoreRefused { unknown }) => {
+                // Fail closed AND leave evidence. Only the count is recorded;
+                // a refused token (value or fragment) is never written to the
+                // audit or to any log.
+                lock(&self.audit).append(
+                    actor,
+                    "restore_refused",
+                    Some(doc_id),
+                    &json!({"version": v, "count": unknown.len()}),
+                )?;
+                return Err(HavenError::RestoreRefused { unknown });
+            }
+            Err(e) => return Err(e),
+        };
         lock(&self.audit).append(
             actor,
             "restore",

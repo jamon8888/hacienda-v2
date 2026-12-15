@@ -22,6 +22,10 @@ pub enum HavenError {
     #[error("crypto error")]
     Crypto,
 
+    /// A persisted or presented placeholder namespace failed validation.
+    #[error("namespace error: {0}")]
+    Namespace(String),
+
     /// gaze contract: restores replace *issued* placeholders only and refuse
     /// unknown ones outright (PRD chapter 5.3).
     #[error("restore refused, unknown placeholders: {unknown:?}")]

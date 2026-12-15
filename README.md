@@ -7,7 +7,8 @@ status below describes the existing prototype and does not establish the v2
 security guarantees.
 
 The current implementation is a local-first gateway intended to let coding
-agents work on regulated folders. Milestone status: **M1 complete** (pipeline core, vault, gateway),
+agents work on regulated folders. Milestone status: **M1 complete** (pipeline
+core, vault, gateway),
 **M2 well advanced**: `/v1/search` + loopback guard + launch wrappers — with a
 **registered PRD deviation**: the search reader is a **local Qwen GGUF
 embedding index** (replaces the xerj sidecar, which stays available as

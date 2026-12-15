@@ -24,6 +24,11 @@ pub struct HavenConfig {
     pub server: ServerConfig,
     #[serde(default)]
     pub workspace: WorkspaceConfig,
+    /// Opaque matter identity. When set, its placeholder namespace is
+    /// persisted and nonce-scoped; when absent the default matter keeps the
+    /// legacy `<Name_0>` token format.
+    #[serde(default)]
+    pub matter: MatterConfig,
     #[serde(default)]
     pub policy: PolicyConfig,
     #[serde(default)]
@@ -137,6 +142,14 @@ pub struct ServerConfig {
 pub struct WorkspaceConfig {
     #[serde(default = "default_root")]
     pub root: PathBuf,
+}
+
+/// Matter identity for placeholder scoping (R24). The id is opaque and never
+/// appears in logs; it only keys the persisted namespace and tags tokens.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MatterConfig {
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -81,30 +81,32 @@ evidence; no unexplained pilot leak or open security finding remains.
 
 Keys are stable plan identifiers; GitHub issues record the implementation and
 native blocking links. A dependent item starts when all listed blockers close.
+The umbrella [spec issue](https://github.com/jamon8888/hacienda-v2/issues/1)
+contains all 21 work items as sub-issues.
 
 | Key | Phase | Complete, verifiable slice | Blocked by | Trace |
 | --- | --- | --- | --- | --- |
-| HCV2-01 | 0 | Capture real client sessions and outbound canary bytes | None | SC1, R12–R15 |
-| HCV2-02 | 0 | Prove desktop policy and agent file/network boundaries | None | R2, S1–S3, D1 |
-| HCV2-03 | 0 | Compare Word round-trip approaches on firm-like fixtures | None | SC5, R23, D3 |
-| HCV2-04 | 0 | Build labeled bilingual eval and benchmark detectors | None | SC4, D6, D7 |
-| HCV2-05 | 0 | Resolve product policy and public license decisions | None | D4, D5, D8 |
-| HCV2-06 | 1 | Persist collision-safe matter placeholders across restart | None | R24 |
-| HCV2-07 | 1 | Stream safe Messages requests through the tripwire | 01, 06 | R12–R18, R20 |
-| HCV2-08 | 1 | Stream Responses tool-call sessions and continuation | 01, 06, 07 | R12–R18 |
-| HCV2-09 | 2 | Manage a matter lexicon and propagate aliases | 06 | R8–R11, SC3 |
-| HCV2-10 | 2 | Open an isolated mirror of text and Word matter files | 02, 06, 09 | R1, R2, R4, R7 |
-| HCV2-11 | 2 | Incrementally update and quarantine mirror documents | 10 | R3, R5 |
-| HCV2-12 | 2 | Extract PDF/OCR and document metadata safely | 11 | R4, R5–R7 |
-| HCV2-13 | 2 | Extract spreadsheet, presentation, email and HTML safely | 11 | R4, R6, R7 |
-| HCV2-14 | 3 | Detect structured French and English identifiers | 04, 09 | SC4, R10, R17 |
-| HCV2-15 | 3 | Evaluate and use neural ingest with coverage flags | 04, 11, 12, 13 | SC4, R5, R10 |
-| HCV2-16 | 3 | Review and unlock one quarantined document | 11 | R21, R22 |
-| HCV2-17 | 3 | Display restored text and apply a new Word deliverable | 03, 06, 08, 16 | SC5, R19, R23, R24 |
-| HCV2-18 | 4 | Protect keys, audit records, local surfaces and logs | 02, 06, 07, 10 | S1–S6 |
-| HCV2-19 | 4 | Install managed clients and enforce sensitivity tiers | 02, 05, 08, 10, 18 | D1, D4, S3, S7 |
-| HCV2-20 | 4 | Remove legacy search and fact paths after mirror parity | 08, 10 | Scope |
-| HCV2-21 | 5 | Pass bilingual canary, security and legal task gates | 12, 13, 14, 15, 17, 18, 19, 20 | SC1–SC5, S1–S7 |
+| [HCV2-01](https://github.com/jamon8888/hacienda-v2/issues/2) | 0 | Capture real client sessions and outbound canary bytes | None | SC1, R12–R15 |
+| [HCV2-02](https://github.com/jamon8888/hacienda-v2/issues/3) | 0 | Prove desktop policy and agent file/network boundaries | None | R2, S1–S3, D1 |
+| [HCV2-03](https://github.com/jamon8888/hacienda-v2/issues/4) | 0 | Compare Word round-trip approaches on firm-like fixtures | None | SC5, R23, D3 |
+| [HCV2-04](https://github.com/jamon8888/hacienda-v2/issues/5) | 0 | Build labeled bilingual eval and benchmark detectors | None | SC4, D6, D7 |
+| [HCV2-05](https://github.com/jamon8888/hacienda-v2/issues/6) | 0 | Resolve product policy and public license decisions | None | D4, D5, D8 |
+| [HCV2-06](https://github.com/jamon8888/hacienda-v2/issues/7) | 1 | Persist collision-safe matter placeholders across restart | None | R24 |
+| [HCV2-07](https://github.com/jamon8888/hacienda-v2/issues/8) | 1 | Stream safe Messages requests through the tripwire | 01, 06 | R12–R18, R20 |
+| [HCV2-08](https://github.com/jamon8888/hacienda-v2/issues/9) | 1 | Stream Responses tool-call sessions and continuation | 01, 06, 07 | R12–R18 |
+| [HCV2-09](https://github.com/jamon8888/hacienda-v2/issues/10) | 2 | Manage a matter lexicon and propagate aliases | 06 | R8–R11, SC3 |
+| [HCV2-10](https://github.com/jamon8888/hacienda-v2/issues/11) | 2 | Open an isolated mirror of text and Word matter files | 02, 06, 09 | R1, R2, R4, R7 |
+| [HCV2-11](https://github.com/jamon8888/hacienda-v2/issues/12) | 2 | Incrementally update and quarantine mirror documents | 10 | R3, R5 |
+| [HCV2-12](https://github.com/jamon8888/hacienda-v2/issues/13) | 2 | Extract PDF/OCR and document metadata safely | 11 | R4, R5–R7 |
+| [HCV2-13](https://github.com/jamon8888/hacienda-v2/issues/14) | 2 | Extract spreadsheet, presentation, email and HTML safely | 11 | R4, R6, R7 |
+| [HCV2-14](https://github.com/jamon8888/hacienda-v2/issues/15) | 3 | Detect structured French and English identifiers | 04, 09 | SC4, R10, R17 |
+| [HCV2-15](https://github.com/jamon8888/hacienda-v2/issues/16) | 3 | Evaluate and use neural ingest with coverage flags | 04, 11, 12, 13 | SC4, R5, R10 |
+| [HCV2-16](https://github.com/jamon8888/hacienda-v2/issues/17) | 3 | Review and unlock one quarantined document | 11 | R21, R22 |
+| [HCV2-17](https://github.com/jamon8888/hacienda-v2/issues/18) | 3 | Display restored text and apply a new Word deliverable | 03, 06, 08, 16 | SC5, R19, R23, R24 |
+| [HCV2-18](https://github.com/jamon8888/hacienda-v2/issues/19) | 4 | Protect keys, audit records, local surfaces and logs | 02, 06, 07, 10 | S1–S6 |
+| [HCV2-19](https://github.com/jamon8888/hacienda-v2/issues/20) | 4 | Install managed clients and enforce sensitivity tiers | 02, 05, 08, 10, 18 | D1, D4, S3, S7 |
+| [HCV2-20](https://github.com/jamon8888/hacienda-v2/issues/21) | 4 | Remove legacy search and fact paths after mirror parity | 08, 10 | Scope |
+| [HCV2-21](https://github.com/jamon8888/hacienda-v2/issues/22) | 5 | Pass bilingual canary, security and legal task gates | 12, 13, 14, 15, 17, 18, 19, 20 | SC1–SC5, S1–S7 |
 
 `HCV2-05` is a human decision item. Other items can be prepared by agents, but
 security and release gates need human review of evidence. A narrower item may

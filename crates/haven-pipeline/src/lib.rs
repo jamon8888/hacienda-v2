@@ -33,15 +33,17 @@ pub mod tokenizer;
 pub mod xberg;
 pub mod xerj;
 
-pub use detector::{iban_valid, resolve_with_manual_priority, Detector, EnsembleDetector, RulePacks};
+pub use detector::{
+    iban_valid, resolve_with_manual_priority, Detector, EnsembleDetector, RulePacks,
+};
 pub use facts::{AnswerStatus, Fact, FactStore};
 pub use gliner::{GlinerDetector, GlinerSpan, SpanSource};
 #[cfg(feature = "gliner")]
 pub use gliner_onnx::OnnxGliner;
-#[cfg(feature = "xberg")]
-pub use xberg::XbergExtractor;
 pub use orchestrator::{now_millis, Pipeline};
 pub use qwen::QwenIndex;
 pub use reindexer::{LoggingReindexer, Reindexer};
 pub use store::{DocumentRecord, DocumentStore, Extractor, RawDoc, TextExtractor};
-pub use tokenizer::{restore, tokenize, CleanDoc};
+pub use tokenizer::{restore, restore_checked, tokenize, CleanDoc};
+#[cfg(feature = "xberg")]
+pub use xberg::XbergExtractor;

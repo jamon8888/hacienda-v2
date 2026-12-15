@@ -15,12 +15,12 @@ use tracing::warn;
 
 use haven_common::config::{DetectionEngine, ExtractionEngine, HavenConfig};
 use haven_common::error::{HavenError, Result};
-use haven_common::session::SessionNS;
 use haven_pipeline::store::{Extractor, TextExtractor};
 use haven_pipeline::{Detector, DocumentStore, Pipeline};
 use haven_vault::audit::AuditLog;
 use haven_vault::crypto::{Cipher, PlainCipher, XChaChaCipher};
 use haven_vault::manifest::ManifestStore;
+use haven_vault::namespace::NamespaceStore;
 
 use state::{build_searcher, AppState, Shared};
 
@@ -32,22 +32,45 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
     config.validate()?;
     let root = config.workspace.root.clone();
 
-    let cipher: Box<dyn Cipher> = match std::env::var("HAVEN_PASSPHRASE") {
-        Ok(p) if !p.is_empty() => Box::new(XChaChaCipher::from_passphrase(
-            &p,
-            b"haven-vault-salt-v1",
-        )),
-        Ok(_) | Err(_) => {
-            warn!("HAVEN_PASSPHRASE unset: vault manifests are written in marked plaintext (dev mode)");
-            Box::new(PlainCipher)
+    let passphrase = std::env::var("HAVEN_PASSPHRASE")
+        .ok()
+        .filter(|p| !p.is_empty());
+    if passphrase.is_none() {
+        warn!("HAVEN_PASSPHRASE unset: vault manifests and namespaces are written in marked plaintext (dev mode)");
+    }
+    // Manifest and namespace stores share one key derivation but hold their
+    // own cipher instance; neither can observe the other's plaintext path.
+    let cipher = || -> Box<dyn Cipher> {
+        match &passphrase {
+            Some(p) => Box::new(XChaChaCipher::from_passphrase(p, b"haven-vault-salt-v1")),
+            None => Box::new(PlainCipher),
         }
     };
 
     let audit = AuditLog::open(&root.join(".haven").join("audit.jsonl"))?;
     let manifests = Arc::new(ManifestStore::new(
         &root.join(".haven").join("manifests"),
-        cipher,
+        cipher(),
     ));
+    let ns_store = Arc::new(NamespaceStore::new(
+        &root.join(".haven").join("namespaces"),
+        cipher(),
+    ));
+    let matter = config.matter.id.clone().unwrap_or_default();
+    // An unconfigured matter keeps legacy tokens for compatibility. A named
+    // matter gets a fresh nonce only on first open; every restart replays the
+    // persisted one instead.
+    let nonce = if matter.is_empty() {
+        String::new()
+    } else {
+        haven_vault::fresh_nonce()
+    };
+    let ns = ns_store.open(&matter, nonce)?;
+    let session = if matter.is_empty() {
+        "default".to_string()
+    } else {
+        matter.clone()
+    };
     // Detection stack (PRD chapter 5.2): rule packs by default; the rules
     // + neural ensemble activates with the GLiNER ONNX backend, which needs
     // both a model directory and the `gliner` cargo feature - otherwise the
@@ -101,7 +124,11 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
 
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(
-            config.upstream.timeout_secs.max(config.search.timeout_secs).max(1),
+            config
+                .upstream
+                .timeout_secs
+                .max(config.search.timeout_secs)
+                .max(1),
         ))
         .build()
         .map_err(|e| HavenError::Config(format!("http client: {e}")))?;
@@ -123,8 +150,9 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
         reindexer,
         facts,
         audit: Arc::new(Mutex::new(audit)),
-        ns: Arc::new(Mutex::new(SessionNS::new())),
-        session: "default".to_string(),
+        ns: Arc::new(Mutex::new(ns)),
+        ns_store: ns_store.clone(),
+        session,
     });
 
     let token = match &config.server.token {
