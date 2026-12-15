@@ -1,0 +1,26 @@
+{
+  "model": "claude-sonnet-synthetic",
+  "system": "You are a filing assistant. Contact ada@example.invalid.",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Summarize the filing received from ada@example.invalid.",
+          "cache_control": { "type": "ephemeral" }
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "lookup_filing",
+      "description": "Look up a filing by a synthetic query.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "query": { "type": "string" } }
+      }
+    }
+  ]
+}

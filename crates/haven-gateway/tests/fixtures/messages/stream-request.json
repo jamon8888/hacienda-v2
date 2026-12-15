@@ -1,0 +1,70 @@
+{
+  "model": "claude-sonnet-synthetic",
+  "max_tokens": 1024,
+  "temperature": 0.2,
+  "stream": true,
+  "system": [
+    {
+      "type": "text",
+      "text": "You are a filing assistant. Contact ada@example.invalid for the IBAN GB82 WEST 1234 5698 7654 32 confirmation.",
+      "cache_control": { "type": "ephemeral" }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Summarize the filing received from ada@example.invalid."
+        },
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_synthetic_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "Lookup returned account GB82 WEST 1234 5698 7654 32 for ada@example.invalid."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "I should look up the filing before answering.",
+          "signature": "synthetic-signature-do-not-alter"
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_synthetic_1",
+          "name": "lookup_filing",
+          "input": {
+            "query": "filing for ada@example.invalid",
+            "account": "GB82 WEST 1234 5698 7654 32",
+            "limit": 3
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "Please continue with the synthetic summary."
+    }
+  ],
+  "tools": [
+    {
+      "name": "lookup_filing",
+      "description": "Look up a filing by a synthetic query.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "query": { "type": "string" } },
+        "required": ["query"]
+      }
+    }
+  ],
+  "metadata": { "user_id": "synthetic-user-42" }
+}

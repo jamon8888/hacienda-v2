@@ -10,7 +10,13 @@
 //!
 //! Auth note: this surface forwards the agent's provider credentials and
 //! therefore does not require the HAVEN bearer token; the loopback bind is
-//! the boundary (PRD chapter 8, trust boundaries).
+//! the boundary (PRD chapter 8, trust boundaries). The Messages relay still
+//! fails closed locally when the caller presents no provider credential at
+//! all (`x-api-key` or `authorization` missing/empty): such a request can
+//! never be forwarded, and the refusal happens before any tokenization,
+//! persistence or upstream call. The gateway checks credential presence
+//! only - it holds no provider key of its own to validate against, and it
+//! never substitutes one.
 
 use std::sync::{Arc, Mutex};
 
@@ -179,7 +185,7 @@ async fn responses(
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
 
     let mut builder = Response::builder().status(status);
-    for name in ["content-type", "cache-control"] {
+    for name in ["content-type", "cache-control", "request-id"] {
         if let Some(value) = upstream.headers().get(name) {
             builder = builder.header(name, value);
         }
@@ -233,18 +239,23 @@ fn tokenize_responses_item(
     let object = item
         .as_object_mut()
         .ok_or_else(|| HavenError::PolicyDenied("unsupported Responses input item".into()))?;
-    let item_type = object
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| HavenError::PolicyDenied("untyped Responses input item".into()))?;
+    let item_type = object.get("type").and_then(Value::as_str);
+    // Easy input messages may omit `type` entirely; an item carrying a
+    // role/content but no type is still a message whose content must be
+    // tokenized, never an opaque record to wave through.
+    let is_message = item_type == Some("message")
+        || (item_type.is_none() && (object.contains_key("role") || object.contains_key("content")));
+    if is_message {
+        let content = object
+            .get_mut("content")
+            .ok_or_else(|| HavenError::PolicyDenied("Responses message has no content".into()))?;
+        tokenize_responses_content(content, detector, ns, entries)?;
+        return Ok(());
+    }
+    let item_type =
+        item_type.ok_or_else(|| HavenError::PolicyDenied("untyped Responses input item".into()))?;
 
     match item_type {
-        "message" => {
-            let content = object.get_mut("content").ok_or_else(|| {
-                HavenError::PolicyDenied("Responses message has no content".into())
-            })?;
-            tokenize_responses_content(content, detector, ns, entries)?;
-        }
         "function_call_output" => {
             let output = object.get_mut("output").ok_or_else(|| {
                 HavenError::PolicyDenied("Responses function output is missing".into())
@@ -512,6 +523,9 @@ async fn relay_messages(
     } else {
         "token counting"
     };
+    // 0) authentication presence check, before any parsing or forwarding:
+    // a request with no provider credential at all fails closed locally.
+    require_provider_credentials(route, &headers)?;
     let mut request = parse_json_request(&headers, &body, surface)?;
 
     // 1) rewrite documented content-bearing fields only
@@ -578,6 +592,15 @@ async fn relay_messages(
         "anthropic-beta",
         "content-type",
         "accept",
+        "x-stainless-retry-count",
+        "x-stainless-arch",
+        "x-stainless-arch-style",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout",
     ] {
         if let Some(value) = headers.get(name) {
             req = req.header(name, value);
@@ -595,7 +618,7 @@ async fn relay_messages(
     // their terminal event when streaming, JSON stays intact otherwise, and
     // no restoration puts originals back into agent-visible responses.
     let mut builder = Response::builder().status(status);
-    for name in ["content-type", "cache-control"] {
+    for name in ["content-type", "cache-control", "request-id"] {
         if let Some(value) = upstream.headers().get(name) {
             builder = builder.header(name, value);
         }
@@ -604,6 +627,29 @@ async fn relay_messages(
         .body(Body::from_stream(upstream.bytes_stream()))
         .map_err(|e| HavenError::Upstream(format!("messages stream: {e}")))?;
     Ok(response)
+}
+
+/// Fail closed when the caller presents no provider credential at all.
+/// The gateway forwards the agent's own `x-api-key` / `authorization`
+/// unchanged and holds no provider key to validate against, so this is a
+/// presence check (non-empty after trimming), never a validation oracle:
+/// the refusal is a fixed rule label and echoes no header value.
+fn require_provider_credentials(route: &str, headers: &HeaderMap) -> Result<(), ApiError> {
+    let presented = ["x-api-key", "authorization"].iter().any(|name| {
+        headers
+            .get(*name)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+    });
+    if presented {
+        Ok(())
+    } else {
+        Err(
+            HavenError::Unauthorized(format!("{route} requests require provider credentials"))
+                .into(),
+        )
+    }
 }
 
 /// A Messages request must be JSON; a parse failure fails closed before any
@@ -634,6 +680,14 @@ fn tokenize_messages_request(
         .as_object_mut()
         .ok_or_else(|| HavenError::PolicyDenied("Messages request must be a JSON object".into()))?;
 
+    // The envelope must name its model: a missing, blank or non-string
+    // model is a malformed Messages request and fails closed here instead
+    // of being forwarded for the provider to reject. The value itself is
+    // preserved byte-semantically and never inspected beyond this shape.
+    match object.get("model") {
+        Some(Value::String(model)) if !model.trim().is_empty() => {}
+        _ => return Err(HavenError::PolicyDenied("Messages request has no model".into()).into()),
+    }
     if let Some(system) = object.get_mut("system") {
         tokenize_messages_system(system, detector, ns, entries)?;
     }
@@ -643,6 +697,9 @@ fn tokenize_messages_request(
     let items = messages
         .as_array_mut()
         .ok_or_else(|| HavenError::PolicyDenied("Messages field must be an array".into()))?;
+    if items.is_empty() {
+        return Err(HavenError::PolicyDenied("Messages request has no messages".into()).into());
+    }
     for message in items.iter_mut() {
         tokenize_messages_message(message, detector, ns, entries)?;
     }
@@ -847,6 +904,40 @@ mod tests {
             body["messages"][1]["content"][0]["text"],
             "reach billing@example.invalid"
         );
+    }
+
+    #[test]
+    fn provider_credentials_presence_check() {
+        let mut headers = HeaderMap::new();
+        let refused = require_provider_credentials("messages", &headers)
+            .expect_err("no headers at all must refuse");
+        assert!(matches!(refused.0, HavenError::Unauthorized(_)));
+        let rendered = refused.0.to_string();
+        assert!(
+            !rendered.contains("messages_token"),
+            "refusal echoes nothing"
+        );
+
+        headers.insert("x-api-key", "synthetic-key".parse().expect("header value"));
+        assert!(require_provider_credentials("messages", &headers).is_ok());
+        assert!(
+            require_provider_credentials("messages/count_tokens", &headers).is_ok(),
+            "count_tokens shares the check"
+        );
+
+        let mut blank = HeaderMap::new();
+        blank.insert("authorization", "   ".parse().expect("blank header"));
+        assert!(
+            require_provider_credentials("messages", &blank).is_err(),
+            "whitespace-only credential must refuse"
+        );
+
+        let mut bearer = HeaderMap::new();
+        bearer.insert(
+            "authorization",
+            "Bearer synthetic-token".parse().expect("header value"),
+        );
+        assert!(require_provider_credentials("messages", &bearer).is_ok());
     }
 
     #[test]

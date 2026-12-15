@@ -42,4 +42,9 @@ pub enum HavenError {
 
     #[error("policy denied: {0}")]
     PolicyDenied(String),
+
+    /// Caller authentication is missing or empty. The message is a fixed
+    /// rule label only and never echoes a presented credential.
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
 }
