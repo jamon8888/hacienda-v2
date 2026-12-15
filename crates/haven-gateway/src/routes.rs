@@ -34,6 +34,7 @@ impl IntoResponse for ApiError {
             HavenError::RestoreRefused { .. } | HavenError::AuditChainBroken { .. } => {
                 (StatusCode::CONFLICT, self.0.to_string())
             }
+            HavenError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, self.0.to_string()),
             HavenError::PolicyDenied(_) => (StatusCode::FORBIDDEN, self.0.to_string()),
             HavenError::Upstream(_) => (StatusCode::SERVICE_UNAVAILABLE, self.0.to_string()),
             HavenError::Json(_) => (StatusCode::BAD_REQUEST, self.0.to_string()),
