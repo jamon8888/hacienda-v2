@@ -52,12 +52,12 @@ pub struct Pipeline {
     /// Persists the namespace so minted indices survive a gateway restart.
     pub ns_store: Arc<NamespaceStore>,
     pub session: String,
-}
+    }
 
 impl Pipeline {
     /// Ingest every supported file under the workspace root (or an
     /// explicit directory).
-    pub fn ingest_dir(&self, dir: Option<&Path>) -> Result<Vec<crate::store::DocumentRecord>> {
+    pub fn ingest_dir(&mut self, dir: Option<&Path>) -> Result<Vec<crate::store::DocumentRecord>> {
         let paths = match dir {
             Some(d) => self.store.scan_under(d)?,
             None => self.store.scan()?,

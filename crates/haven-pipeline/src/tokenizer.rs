@@ -6,11 +6,12 @@
 //! if any token-shaped substring is unknown, altered or partial - it never
 //! guesses which original a damaged token meant.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 use haven_common::error::{HavenError, Result};
-use haven_common::model::Detection;
-use haven_common::session::{is_token_shaped, SessionNS};
+use haven_common::model::{Detection};
+use haven_common::session::{is_token_shaped, SessionNS, ESCAPE};
 use haven_vault::manifest::ManifestEntry;
 
 pub struct CleanDoc {
@@ -40,10 +41,11 @@ pub fn tokenize(
         }
         clean.push_str(&SessionNS::escape_literals(&text[cursor..d.start]));
         let original = text[d.start..d.end].to_string();
-        let (ph, _idx) = ns.mint(d.kind, &original);
-        clean.push_str(&ph);
+        // Legacy mode: mint a fresh token for each occurrence
+        let (new_ph, _) = ns.mint(d.kind, &original);
+        clean.push_str(&new_ph);
         entries.push(ManifestEntry {
-            placeholder: ph,
+            placeholder: new_ph,
             kind: d.kind,
             recognizer: d.recognizer.clone(),
             original,
@@ -130,15 +132,15 @@ pub fn restore_checked(clean_text: &str, entries: &[ManifestEntry]) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use haven_common::model::{Detection, EntityKind, Recognizer};
+    use haven_common::model::EntityKind;
 
-    fn detection(kind: EntityKind, text: &str, start: usize) -> Detection {
+    fn person(text: &str, start: usize) -> Detection {
         Detection {
-            kind,
+            kind: EntityKind::Person,
             start,
             end: start + text.len(),
-            score: 0.9,
-            recognizer: Recognizer::RulePack("test".into()),
+            score: 0.95,
+            recognizer: haven_common::model::Recognizer::RulePack("test".into()),
         }
     }
 
@@ -147,7 +149,7 @@ mod tests {
         let mut ns = SessionNS::with_identity("m", "abcd1234abcd1234");
         let doc = tokenize(
             "Mail Ada Example",
-            &[detection(EntityKind::Person, "Ada Example", 5)],
+            &[person("Ada Example", 5)],
             "s",
             &mut ns,
             0,
@@ -165,7 +167,7 @@ mod tests {
         let mut ns = SessionNS::with_identity("m", "abcd1234abcd1234");
         let doc = tokenize(
             "Ada Example",
-            &[detection(EntityKind::Person, "Ada Example", 0)],
+            &[person("Ada Example", 0)],
             "s",
             &mut ns,
             0,
@@ -178,5 +180,50 @@ mod tests {
             Err(HavenError::RestoreRefused { unknown }) => assert_eq!(unknown, vec![altered]),
             other => panic!("expected refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn literal_token_is_escaped_and_round_trips() {
+        let ns = SessionNS::with_identity("m", "abcd1234abcd1234");
+        let token = ns.token(EntityKind::Person, 0);
+        let source = format!("quote {token} literally and also <Name_0> plain");
+        let escaped = SessionNS::escape_literals(&source);
+        assert!(
+            escaped.contains(&format!("<{ESCAPE}{}", &token[1..])),
+            "token literal escaped"
+        );
+        assert!(escaped.contains("<Name_0>"), "legacy-shaped text untouched");
+        assert_eq!(SessionNS::unescape(&escaped), source, "exact round trip");
+
+        // a minted token inserted by the tokenizer is NOT escaped
+        let clean = format!("{}{}", SessionNS::escape_literals("quote "), token);
+        assert!(
+            SessionNS::is_token(&clean[6..]),
+            "minted token stays literal"
+        );
+    }
+
+    #[test]
+    fn altered_or_partial_tokens_are_not_accepted() {
+        let ns = SessionNS::with_identity("m", "abcd1234abcd1234");
+        let token = ns.token(EntityKind::Person, 0);
+        assert!(SessionNS::is_token(&token));
+        assert!(
+            !SessionNS::is_token(&token.replace("Name", "Nope")),
+            "altered label"
+        );
+        assert!(
+            !SessionNS::is_token(&token.replace("abcd1234", "abzz1234")),
+            "altered nonce"
+        );
+        assert!(
+            !SessionNS::is_token(&token[..token.len() - 1]),
+            "partial token"
+        );
+        // A foreign-matter token is grammatically well formed; the issued-set
+        // check (not the grammar) is what refuses it on restore.
+        assert!(SessionNS::is_token(
+            "<hvn:ffffffff:abcd1234abcd1234:Name_0>"
+        ));
     }
 }
