@@ -23,7 +23,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tracing::info;
@@ -120,7 +120,6 @@ async fn responses(
         st.pipeline.detector.as_ref(),
         &st.pipeline.ns,
         &st.responses_conv,
-        previous_response_id.as_deref(),
         &mut entries,
     )?;
 
@@ -241,7 +240,7 @@ impl<S> TapStream<S> {
                 }
             }
             for call_id in call_ids {
-                tracker.register_tool_call(&call_id, None);
+                tracker.register_tool_call(&call_id);
             }
         }
         if self.buffer.len() > 64 * 1024 {
@@ -269,7 +268,10 @@ where
 
 /// Extract (response_id, tool_call_ids) observed in one SSE/JSON line.
 fn extract_observed_ids(line: &str) -> (Option<String>, Vec<String>) {
-    let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line.trim());
+    let payload = line
+        .strip_prefix("data:")
+        .map(str::trim)
+        .unwrap_or(line.trim());
     if payload.is_empty() || payload == "[DONE]" {
         return (None, Vec::new());
     }
@@ -319,16 +321,11 @@ fn extract_observed_ids(line: &str) -> (Option<String>, Vec<String>) {
     (resp_id, call_ids)
 }
 
-fn extract_response_id(line: &str) -> Option<String> {
-    extract_observed_ids(line).0
-}
-
 fn tokenize_responses_request(
     request: &mut Value,
     detector: &dyn Detector,
     ns: &Arc<Mutex<SessionNS>>,
     conv: &Arc<Mutex<ResponsesConversations>>,
-    previous_response_id: Option<&str>,
     entries: &mut Vec<ManifestEntry>,
 ) -> Result<(), ApiError> {
     let object = request.as_object_mut().ok_or_else(|| {
@@ -343,7 +340,7 @@ fn tokenize_responses_request(
             Value::String(_) => tokenize_responses_text(input, detector, ns, entries)?,
             Value::Array(items) => {
                 for item in items {
-                    tokenize_responses_item(item, detector, ns, conv, previous_response_id, entries)?;
+                    tokenize_responses_item(item, detector, ns, conv, entries)?;
                 }
             }
             _ => {
@@ -361,7 +358,6 @@ fn tokenize_responses_item(
     detector: &dyn Detector,
     ns: &Arc<Mutex<SessionNS>>,
     conv: &Arc<Mutex<ResponsesConversations>>,
-    previous_response_id: Option<&str>,
     entries: &mut Vec<ManifestEntry>,
 ) -> Result<(), ApiError> {
     if let Value::String(_) = item {
@@ -406,10 +402,13 @@ fn tokenize_responses_item(
         "function_call" => {
             // Register the call for later pairing validation, then
             // tokenize its arguments (the only text-bearing field).
-            let call_id = object.get("call_id").and_then(Value::as_str).map(str::to_string);
+            let call_id = object
+                .get("call_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             if let Some(call_id) = call_id {
                 let mut tracker = haven_pipeline::orchestrator::lock(conv);
-                tracker.register_tool_call(&call_id, previous_response_id);
+                tracker.register_tool_call(&call_id);
             }
             let arguments = object.get_mut("arguments").ok_or_else(|| {
                 HavenError::PolicyDenied("Responses function arguments are missing".into())
@@ -1043,27 +1042,30 @@ mod tests {
     #[test]
     fn extract_response_id_from_sse_lines() {
         assert_eq!(
-            extract_response_id(
+            extract_observed_ids(
                 "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}"
-            ),
+            )
+            .0,
             Some("resp_1".to_string())
         );
         assert_eq!(
-            extract_response_id(
+            extract_observed_ids(
                 "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}"
-            ),
+            )
+            .0,
             Some("resp_2".to_string())
         );
         assert_eq!(
-            extract_response_id(
+            extract_observed_ids(
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}"
-            ),
+            )
+            .0,
             None
         );
-        assert_eq!(extract_response_id("data: [DONE]"), None);
-        assert_eq!(extract_response_id("event: response.created"), None);
+        assert_eq!(extract_observed_ids("data: [DONE]").0, None);
+        assert_eq!(extract_observed_ids("event: response.created").0, None);
         assert_eq!(
-            extract_response_id("{\"id\":\"resp_3\",\"object\":\"response\",\"output\":[]}"),
+            extract_observed_ids("{\"id\":\"resp_3\",\"object\":\"response\",\"output\":[]}").0,
             Some("resp_3".to_string())
         );
         // Tool-call observation from streamed output items.
@@ -1079,10 +1081,11 @@ mod tests {
         let mut conv = ResponsesConversations::new();
         conv.validate_continuation(Some("resp_a")).expect("cold ok");
         conv.register_response("resp_b");
-        conv.validate_continuation(Some("resp_b")).expect("known ok");
+        conv.validate_continuation(Some("resp_b"))
+            .expect("known ok");
         assert!(conv.validate_continuation(Some("resp_forged")).is_err());
         conv.validate_continuation(None).expect("none ok");
-        conv.register_tool_call("call_1", Some("resp_a"));
+        conv.register_tool_call("call_1");
         assert!(conv.has_tool_call("call_1"));
         conv.complete_tool_call("call_1").expect("complete ok");
         assert!(conv.complete_tool_call("call_1").is_err());
@@ -1102,8 +1105,9 @@ mod tests {
             ]
         });
         let mut entries = Vec::new();
-        tokenize_responses_request(&mut request, &packs, &ns, &conv, None, &mut entries)
-            .expect("shorthand tokenizes");
+        if let Err(e) = tokenize_responses_request(&mut request, &packs, &ns, &conv, &mut entries) {
+            panic!("shorthand tokenizes: {}", e.0);
+        }
         let serialized = request.to_string();
         assert!(!serialized.contains("ada@example.invalid"));
         assert!(!serialized.contains("billing@example.invalid"));

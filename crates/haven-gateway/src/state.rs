@@ -39,7 +39,6 @@ pub struct ResponsesConversations {
 
 #[derive(Debug, Clone)]
 struct ToolCallRecord {
-    response_id: Option<String>,
     completed: bool,
 }
 
@@ -72,13 +71,10 @@ impl ResponsesConversations {
         }
     }
 
-    pub fn register_tool_call(&mut self, call_id: &str, response_id: Option<&str>) {
+    pub fn register_tool_call(&mut self, call_id: &str) {
         self.tool_calls
             .entry(call_id.to_string())
-            .or_insert(ToolCallRecord {
-                response_id: response_id.map(str::to_string),
-                completed: false,
-            });
+            .or_insert(ToolCallRecord { completed: false });
     }
 
     pub fn complete_tool_call(&mut self, call_id: &str) -> std::result::Result<(), HavenError> {
