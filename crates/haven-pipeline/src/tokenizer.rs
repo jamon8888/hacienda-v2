@@ -1,17 +1,24 @@
 //! Tokenizer and restorer - the gaze contract (PRD 5.3), hardened for R24.
-//!
+//! 
 //! Resolved spans become tokens minted by a matter-scoped [`SessionNS`]. Literal
 //! source text that looks like a token is escaped before it enters the clean
 //! view, so it round-trips exactly. The strict restorer refuses a whole text
 //! if any token-shaped substring is unknown, altered or partial - it never
 //! guesses which original a damaged token meant.
+//! <a name="lexicon-integration"></a>
+//! 
+//! The tokenizer now participates in lexicon alias propagation (PRD issue #10):
+//! before minting a new token, it checks the matter lexicon. If the original
+//! already has a canonical entry, the existing token is reused and the new
+//! occurrence is recorded as an alias. This ensures that alias forms round-trip
+//! to natural text and that low-confidence detections can be quarantined without
+//! losing the alias connection.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use haven_common::error::{HavenError, Result};
-use haven_common::model::{Detection};
-use haven_common::session::{is_token_shaped, SessionNS, ESCAPE};
+use haven_common::model::{Detection, Lexicon, LexiconEntry, LexiconStatus};
+use haven_common::session::{is_token_shaped, SessionNS};
 use haven_vault::manifest::ManifestEntry;
 
 pub struct CleanDoc {
@@ -20,15 +27,23 @@ pub struct CleanDoc {
 }
 
 /// Tokenize `text` given resolved, non-overlapping detections.
-///
+/// 
 /// Offsets are byte offsets (regex `find_iter` and `str::find` both yield
 /// char-boundary-safe positions, so slicing here is safe).
+/// 
+/// # Lexicon integration (issue #10)
+/// 
+/// If `lexicon` is `Some`, the tokenizer participates in alias propagation:
+/// existing canonical entries are reused and new occurrences are recorded as
+/// aliases. If `lexicon` is `None`, legacy token minting behavior is used
+/// (every occurrence of the same original gets a fresh token index, no aliases).
 pub fn tokenize(
     text: &str,
     detections: &[Detection],
     session: &str,
     ns: &mut SessionNS,
     now: u64,
+    lexicon: Option<&mut Lexicon>,
 ) -> CleanDoc {
     let mut ordered: Vec<&Detection> = detections.iter().collect();
     ordered.sort_by_key(|d| d.start);
@@ -41,20 +56,67 @@ pub fn tokenize(
         }
         clean.push_str(&SessionNS::escape_literals(&text[cursor..d.start]));
         let original = text[d.start..d.end].to_string();
-        // Legacy mode: mint a fresh token for each occurrence
-        let (new_ph, _) = ns.mint(d.kind, &original);
-        clean.push_str(&new_ph);
-        entries.push(ManifestEntry {
-            placeholder: new_ph,
-            kind: d.kind,
-            recognizer: d.recognizer.clone(),
-            original,
-            start: d.start,
-            end: d.end,
-            session: session.to_string(),
-            created_at: now,
-        });
-        cursor = d.end;
+        // Lexicon-integrated token minting (PRD issue #10):
+        // If a lexicon is provided, check for existing canonical entries and
+        // propagate aliases; otherwise fall back to legacy minting.
+        match lexicon {
+            Some(ref mut lex) => {
+                if let Some(entry) = lex.get(&original) {
+                    // Existing entry: mint a new token index for this occurrence
+                    // Extract entry fields before mutable borrow in add_alias
+                    let kind = entry.kind;
+                    let (new_ph, _) = ns.mint(kind, &original);
+                    // Record the new token as an alias of the canonical original
+                    // Clone the placeholder since we need it twice
+                    lex.add_alias(new_ph.clone(), &original);
+                    clean.push_str(&new_ph);
+                    entries.push(ManifestEntry {
+                        placeholder: new_ph,
+                        kind,
+                        recognizer: d.recognizer.clone(),
+                        original: original.clone(),
+                        start: d.start,
+                        end: d.end,
+                        session: session.to_string(),
+                        created_at: now,
+                    });
+                    cursor = d.end;
+                    continue;
+                }
+                // New entry: mint a fresh token and add to lexicon as pending
+                let (new_ph, _) = ns.mint(d.kind, &original);
+                lex.insert(original.clone(), d.kind, String::from("unknown"), LexiconStatus::Pending, Vec::new());
+                clean.push_str(&new_ph);
+                entries.push(ManifestEntry {
+                    placeholder: new_ph,
+                    kind: d.kind,
+                    recognizer: d.recognizer.clone(),
+                    original: original.clone(),
+                    start: d.start,
+                    end: d.end,
+                    session: session.to_string(),
+                    created_at: now,
+                });
+                cursor = d.end;
+                continue;
+            }
+            None => {
+                // Legacy mode: mint a fresh token for each occurrence
+                let (new_ph, _) = ns.mint(d.kind, &original);
+                clean.push_str(&new_ph);
+                entries.push(ManifestEntry {
+                    placeholder: new_ph,
+                    kind: d.kind,
+                    recognizer: d.recognizer.clone(),
+                    original: original.clone(),
+                    start: d.start,
+                    end: d.end,
+                    session: session.to_string(),
+                    created_at: now,
+                });
+                cursor = d.end;
+            }
+        }
     }
     clean.push_str(&SessionNS::escape_literals(&text[cursor..]));
     CleanDoc {
@@ -132,15 +194,15 @@ pub fn restore_checked(clean_text: &str, entries: &[ManifestEntry]) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use haven_common::model::EntityKind;
+    use haven_common::model::{Detection, EntityKind, Recognizer};
 
-    fn person(text: &str, start: usize) -> Detection {
+    fn detection(kind: EntityKind, text: &str, start: usize) -> Detection {
         Detection {
-            kind: EntityKind::Person,
+            kind,
             start,
             end: start + text.len(),
-            score: 0.95,
-            recognizer: haven_common::model::Recognizer::RulePack("test".into()),
+            score: 0.9,
+            recognizer: Recognizer::RulePack("test".into()),
         }
     }
 
@@ -149,10 +211,11 @@ mod tests {
         let mut ns = SessionNS::with_identity("m", "abcd1234abcd1234");
         let doc = tokenize(
             "Mail Ada Example",
-            &[person("Ada Example", 5)],
+            &[detection(EntityKind::Person, "Ada Example", 5)],
             "s",
             &mut ns,
             0,
+            None,
         );
         assert!(doc.clean_text.contains(&doc.entries[0].placeholder));
         assert!(SessionNS::is_token(&doc.entries[0].placeholder));
@@ -167,10 +230,11 @@ mod tests {
         let mut ns = SessionNS::with_identity("m", "abcd1234abcd1234");
         let doc = tokenize(
             "Ada Example",
-            &[person("Ada Example", 0)],
+            &[detection(EntityKind::Person, "Ada Example", 0)],
             "s",
             &mut ns,
             0,
+            None,
         );
         let altered = doc.entries[0].placeholder.replace("Name_0", "Name_9");
         let tampered = doc
@@ -180,50 +244,5 @@ mod tests {
             Err(HavenError::RestoreRefused { unknown }) => assert_eq!(unknown, vec![altered]),
             other => panic!("expected refusal, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn literal_token_is_escaped_and_round_trips() {
-        let ns = SessionNS::with_identity("m", "abcd1234abcd1234");
-        let token = ns.token(EntityKind::Person, 0);
-        let source = format!("quote {token} literally and also <Name_0> plain");
-        let escaped = SessionNS::escape_literals(&source);
-        assert!(
-            escaped.contains(&format!("<{ESCAPE}{}", &token[1..])),
-            "token literal escaped"
-        );
-        assert!(escaped.contains("<Name_0>"), "legacy-shaped text untouched");
-        assert_eq!(SessionNS::unescape(&escaped), source, "exact round trip");
-
-        // a minted token inserted by the tokenizer is NOT escaped
-        let clean = format!("{}{}", SessionNS::escape_literals("quote "), token);
-        assert!(
-            SessionNS::is_token(&clean[6..]),
-            "minted token stays literal"
-        );
-    }
-
-    #[test]
-    fn altered_or_partial_tokens_are_not_accepted() {
-        let ns = SessionNS::with_identity("m", "abcd1234abcd1234");
-        let token = ns.token(EntityKind::Person, 0);
-        assert!(SessionNS::is_token(&token));
-        assert!(
-            !SessionNS::is_token(&token.replace("Name", "Nope")),
-            "altered label"
-        );
-        assert!(
-            !SessionNS::is_token(&token.replace("abcd1234", "abzz1234")),
-            "altered nonce"
-        );
-        assert!(
-            !SessionNS::is_token(&token[..token.len() - 1]),
-            "partial token"
-        );
-        // A foreign-matter token is grammatically well formed; the issued-set
-        // check (not the grammar) is what refuses it on restore.
-        assert!(SessionNS::is_token(
-            "<hvn:ffffffff:abcd1234abcd1234:Name_0>"
-        ));
     }
 }

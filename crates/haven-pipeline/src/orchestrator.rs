@@ -82,7 +82,7 @@ impl Pipeline {
         let doc_id = self.store.doc_id_for(path);
         let (clean, entries, n_dets) = {
             let mut ns = lock(&self.ns);
-            let doc = tokenize(&raw, &detections, &self.session, &mut ns, now_millis());
+            let doc = tokenize(&raw, &detections, &self.session, &mut ns, now_millis(), Some(ref mut self.lexicon));
             self.ns_store.save(&ns)?;
             (doc.clean_text, doc.entries, detections.len())
         };
@@ -163,7 +163,7 @@ impl Pipeline {
         let resolved = resolve_with_manual_priority(detections);
         let (clean, entries) = {
             let mut ns = lock(&self.ns);
-            let doc = tokenize(&raw, &resolved, &self.session, &mut ns, now_millis());
+            let doc = tokenize(&raw, &resolved, &self.session, &mut ns, now_millis(), Some(ref mut self.lexicon));
             self.ns_store.save(&ns)?;
             (doc.clean_text, doc.entries)
         };
