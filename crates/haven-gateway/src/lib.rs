@@ -33,10 +33,9 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
     let root = config.workspace.root.clone();
 
     let cipher: Box<dyn Cipher> = match std::env::var("HAVEN_PASSPHRASE") {
-        Ok(p) if !p.is_empty() => Box::new(XChaChaCipher::from_passphrase(
-            &p,
-            b"haven-vault-salt-v1",
-        )),
+        Ok(p) if !p.is_empty() => {
+            Box::new(XChaChaCipher::from_passphrase(&p, b"haven-vault-salt-v1"))
+        }
         Ok(_) | Err(_) => {
             warn!("HAVEN_PASSPHRASE unset: vault manifests are written in marked plaintext (dev mode)");
             Box::new(PlainCipher)
@@ -101,7 +100,11 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
 
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(
-            config.upstream.timeout_secs.max(config.search.timeout_secs).max(1),
+            config
+                .upstream
+                .timeout_secs
+                .max(config.search.timeout_secs)
+                .max(1),
         ))
         .build()
         .map_err(|e| HavenError::Config(format!("http client: {e}")))?;

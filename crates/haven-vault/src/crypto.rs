@@ -77,7 +77,8 @@ impl Cipher for XChaChaCipher {
         if blob.len() < MAGIC.len() + NONCE_LEN || &blob[..MAGIC.len()] != MAGIC {
             return Err(HavenError::Crypto);
         }
-        let nonce = chacha20poly1305::XNonce::from_slice(&blob[MAGIC.len()..MAGIC.len() + NONCE_LEN]);
+        let nonce =
+            chacha20poly1305::XNonce::from_slice(&blob[MAGIC.len()..MAGIC.len() + NONCE_LEN]);
         let ct = &blob[MAGIC.len() + NONCE_LEN..];
         self.cipher
             .decrypt(nonce, ct)

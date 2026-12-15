@@ -214,7 +214,10 @@ impl DocumentStore {
             version,
         };
         let file = self.status_dir().join(format!("{doc_id}.json"));
-        fs::write(&file, serde_json::to_vec_pretty(&rec).map_err(HavenError::Json)?)?;
+        fs::write(
+            &file,
+            serde_json::to_vec_pretty(&rec).map_err(HavenError::Json)?,
+        )?;
         Ok(rec)
     }
 

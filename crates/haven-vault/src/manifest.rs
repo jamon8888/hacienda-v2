@@ -52,7 +52,9 @@ impl ManifestStore {
     }
 
     fn path(&self, session: &str, doc_id: &str, version: u32) -> PathBuf {
-        self.dir.join(session).join(format!("{doc_id}.v{version}.manifest"))
+        self.dir
+            .join(session)
+            .join(format!("{doc_id}.v{version}.manifest"))
     }
 
     pub fn save(&self, manifest: &Manifest) -> Result<PathBuf> {
@@ -185,7 +187,9 @@ mod tests {
             entries: vec![entry("<Name_0>", "Ada Example")],
         };
         s.save(&m).expect("save");
-        let ok = s.restore("sess", "doc2", 1, &["<Name_0>".into()]).expect("restore");
+        let ok = s
+            .restore("sess", "doc2", 1, &["<Name_0>".into()])
+            .expect("restore");
         assert_eq!(ok.get("<Name_0>").map(String::as_str), Some("Ada Example"));
         let err = s
             .restore("sess", "doc2", 1, &["<Name_0>".into(), "<Name_9>".into()])

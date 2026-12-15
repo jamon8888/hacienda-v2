@@ -21,6 +21,9 @@ pub struct LoggingReindexer;
 impl Reindexer for LoggingReindexer {
     fn reindex(&self, docs: &[(String, String)]) {
         let unique: HashSet<&String> = docs.iter().map(|(id, _)| id).collect();
-        info!(docs = unique.len(), "delta reindex requested (no xerj sidecar configured)");
+        info!(
+            docs = unique.len(),
+            "delta reindex requested (no xerj sidecar configured)"
+        );
     }
 }

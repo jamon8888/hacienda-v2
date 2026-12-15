@@ -20,11 +20,11 @@ use haven_common::error::HavenError;
 use haven_gateway::{assemble, routes};
 
 fn toml_config(root: &std::path::Path, xerj: Option<&str>) -> String {
+    let root = toml::Value::String(root.to_string_lossy().into_owned()).to_string();
     let mut s = format!(
         "[server]\nbind = \"127.0.0.1\"\nrest_port = 8090\nproxy_port = 8787\ntoken = \"test-token\"\n\n\
-         [workspace]\nroot = \"{root}\"\n\n\
+         [workspace]\nroot = {root}\n\n\
          [policy]\nagent_restore = \"full\"\nui_restore = \"full\"\n",
-        root = root.display()
     );
     if let Some(url) = xerj {
         // Sidecar mode needs BOTH halves of the hybrid search: the xerj
@@ -35,6 +35,13 @@ fn toml_config(root: &std::path::Path, xerj: Option<&str>) -> String {
         ));
     }
     s
+}
+
+#[test]
+fn toml_config_preserves_windows_style_path() {
+    let root = std::path::Path::new(r"C:\Users\Example\Documents");
+    let config: HavenConfig = toml::from_str(&toml_config(root, None)).expect("config parses");
+    assert_eq!(config.workspace.root, root);
 }
 
 fn app_with(root: &std::path::Path, xerj: Option<String>) -> axum::Router {
@@ -61,7 +68,10 @@ fn req(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) -> Req
         b = b.header("authorization", format!("Bearer {t}"));
     }
     match body {
-        Some(v) => b.header("content-type", "application/json").body(Body::from(v.to_string())).expect("body"),
+        Some(v) => b
+            .header("content-type", "application/json")
+            .body(Body::from(v.to_string()))
+            .expect("body"),
         None => b.body(Body::empty()).expect("body"),
     }
 }
@@ -101,7 +111,10 @@ async fn full_flow_scan_clean_annotate_restore() {
     assert_eq!(res.status(), StatusCode::OK);
     let v = json_of(res).await;
     assert_eq!(v["scanned"], 1);
-    let doc_id = v["documents"][0]["doc_id"].as_str().expect("doc_id").to_string();
+    let doc_id = v["documents"][0]["doc_id"]
+        .as_str()
+        .expect("doc_id")
+        .to_string();
     assert!(v["documents"][0]["placeholders"].as_u64().expect("ph") >= 3);
 
     // 4. clean view hides the raw email behind placeholders
@@ -189,33 +202,27 @@ async fn full_flow_scan_clean_annotate_restore() {
 fn refuses_non_loopback_bind_without_opt_in() {
     // PRD chapter 8: loopback is the trust boundary; the gateway refuses
     // to start on a wider bind unless [server] expose_network = true.
-    let config: HavenConfig = toml::from_str(
-        "[server]\nbind = \"0.0.0.0\"\nrest_port = 8090\nproxy_port = 8787\ntoken = \"t\"\n\n\
-         [workspace]\nroot = \"/tmp\"\n",
-    )
-    .expect("config parses");
-    let err = match assemble(config) {
+    let tmp = TempDir::new().expect("tmpdir");
+    let mut config: HavenConfig =
+        toml::from_str(&toml_config(tmp.path(), None)).expect("config parses");
+    config.server.bind = "0.0.0.0".into();
+    let err = match assemble(config.clone()) {
         Err(e) => e,
         Ok(_) => panic!("must refuse non-loopback bind"),
     };
     assert!(matches!(err, HavenError::Config(_)));
 
-    let config2: HavenConfig = toml::from_str(
-        "[server]\nbind = \"0.0.0.0\"\nexpose_network = true\nrest_port = 8090\nproxy_port = 8787\ntoken = \"t\"\n\n\
-         [workspace]\nroot = \"/tmp\"\n",
-    )
-    .expect("config parses");
-    let (_state, _token) = assemble(config2).expect("explicit opt-in accepted");
+    config.server.expose_network = true;
+    let (_state, _token) = assemble(config).expect("explicit opt-in accepted");
 }
 
 fn content_length(data: &[u8]) -> Option<usize> {
     let head = String::from_utf8_lossy(data);
-    head.split("\r\n")
-        .find_map(|l| {
-            l.to_ascii_lowercase()
-                .strip_prefix("content-length:")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-        })
+    head.split("\r\n").find_map(|l| {
+        l.to_ascii_lowercase()
+            .strip_prefix("content-length:")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+    })
 }
 
 /// Minimal async xerj sidecar speaking the REAL contract: the ES-compatible
@@ -224,7 +231,9 @@ fn content_length(data: &[u8]) -> Option<usize> {
 /// endpoint the gateway shares with the local reader. Flags the first
 /// passage push.
 async fn start_mock_xerj() -> (std::net::SocketAddr, Arc<AtomicBool>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let addr = listener.local_addr().expect("addr");
     let indexed = Arc::new(AtomicBool::new(false));
     let flag = indexed.clone();
@@ -335,7 +344,10 @@ async fn search_and_delta_reindex_via_xerj() {
     while !indexed.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(indexed.load(Ordering::SeqCst), "xerj index push never arrived");
+    assert!(
+        indexed.load(Ordering::SeqCst),
+        "xerj index push never arrived"
+    );
 
     // 2. /v1/search proxies the query; hits carry placeholders, not PII
     let res = router
@@ -361,7 +373,10 @@ async fn search_and_delta_reindex_via_xerj() {
     let v = json_of(res).await;
     let text = v.to_string();
     assert!(text.contains("\"search\""));
-    assert!(!text.contains("retainer"), "query content must not be stored");
+    assert!(
+        !text.contains("retainer"),
+        "query content must not be stored"
+    );
 }
 
 fn app_toml(toml: String) -> axum::Router {
@@ -382,7 +397,9 @@ fn fake_vec(text: &str) -> Vec<f32> {
 
 /// Minimal async embeddings endpoint (OpenAI shape) for the local reader.
 async fn start_mock_embeddings() -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         loop {
@@ -592,11 +609,19 @@ async fn ui_shell_served_without_auth_and_review_endpoint() {
         .await
         .expect("ui");
     assert_eq!(res.status(), StatusCode::OK);
-    assert!(res.headers()["content-type"].to_str().expect("ct").starts_with("text/html"));
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("body");
+    assert!(res.headers()["content-type"]
+        .to_str()
+        .expect("ct")
+        .starts_with("text/html"));
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("body");
     let html = std::str::from_utf8(&bytes).expect("utf8");
     assert!(html.contains("HAVEN"), "ui shell marker missing");
-    assert!(!html.contains("test-token"), "no secrets baked into the shell");
+    assert!(
+        !html.contains("test-token"),
+        "no secrets baked into the shell"
+    );
 
     // The review view needs auth...
     let res = router
@@ -606,7 +631,10 @@ async fn ui_shell_served_without_auth_and_review_endpoint() {
         .expect("scan");
     assert_eq!(res.status(), StatusCode::OK);
     let v = json_of(res).await;
-    let doc_id = v["documents"][0]["doc_id"].as_str().expect("doc_id").to_string();
+    let doc_id = v["documents"][0]["doc_id"]
+        .as_str()
+        .expect("doc_id")
+        .to_string();
     let res = router
         .clone()
         .oneshot(req(
@@ -638,7 +666,10 @@ async fn ui_shell_served_without_auth_and_review_endpoint() {
     assert!(entries.len() >= 3, "email + iban + dob expected");
     for e in entries {
         assert!(e["placeholder"].as_str().is_some(), "placeholder missing");
-        assert!(e.get("original").is_none(), "entries must not carry originals");
+        assert!(
+            e.get("original").is_none(),
+            "entries must not carry originals"
+        );
         let s = e["start"].as_u64().expect("start") as usize;
         let n = e["end"].as_u64().expect("end") as usize;
         assert!(s < n && n <= raw.len(), "offsets must point into the text");
@@ -650,7 +681,9 @@ async fn ui_shell_served_without_auth_and_review_endpoint() {
 /// body so tests can assert the numbered fact listing the reader saw.
 async fn start_mock_chat() -> (std::net::SocketAddr, Arc<std::sync::Mutex<String>>) {
     let seen = Arc::new(std::sync::Mutex::new(String::new()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen_srv = seen.clone();
     tokio::spawn(async move {
@@ -686,9 +719,8 @@ async fn start_mock_chat() -> (std::net::SocketAddr, Arc<std::sync::Mutex<String
                     .position(|w| w == b"\r\n\r\n")
                     .map(|p| p + 4)
                     .unwrap_or(0);
-                *seen_srv
-                    .lock()
-                    .expect("seen lock") = String::from_utf8_lossy(&data[body_start..]).to_string();
+                *seen_srv.lock().expect("seen lock") =
+                    String::from_utf8_lossy(&data[body_start..]).to_string();
                 let out = json!({
                     "choices": [ { "message": { "content": "Le delai est de trente jours [F1]." } } ]
                 })
@@ -819,15 +851,24 @@ async fn ask_answers_from_facts_with_local_reader() {
     for e in evidence {
         assert!(e["fact_id"].as_str().is_some(), "evidence carries fact ids");
         assert!(
-            !e["text"].as_str().unwrap_or("").contains("ada@example.invalid"),
+            !e["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ada@example.invalid"),
             "evidence must be clean text"
         );
     }
 
     // The reader only ever saw the numbered clean facts + the question.
     let prompt = seen.lock().expect("seen lock").clone();
-    assert!(prompt.contains("[F1]"), "prompt carries the numbered listing: {prompt}");
-    assert!(prompt.contains("Quel est le delai"), "prompt carries the question");
+    assert!(
+        prompt.contains("[F1]"),
+        "prompt carries the numbered listing: {prompt}"
+    );
+    assert!(
+        prompt.contains("Quel est le delai"),
+        "prompt carries the question"
+    );
     assert!(
         !prompt.contains("ada@example.invalid"),
         "the reader prompt must never carry originals: {prompt}"

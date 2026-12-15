@@ -1,0 +1,190 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+
+jobs:
+  checks:
+    name: Format, Clippy, tests (Linux)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-checks-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-checks-
+      - name: Run repository checks
+        run: ./scripts/agent-check.sh full
+
+  platform:
+    name: Tests (${{ matrix.os }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-platform-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-platform-
+      - name: Test workspace
+        run: cargo test --locked --workspace
+
+  features:
+    name: Optional features and release build
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-features-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-features-
+      - name: Test optional features without external models
+        run: cargo test --locked --workspace --features haven-gateway/gliner,haven-gateway/xberg
+      - name: Build production gateway profile
+        run: cargo build --locked --release -p haven-gateway --features gliner,xberg
+
+  macos-release-slices:
+    name: macOS release slice (${{ matrix.arch }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add --toolchain 1.100.1 ${{ matrix.target }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-${{ matrix.arch }}-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-macos-${{ matrix.arch }}-release-
+      - name: Build gateway
+        run: cargo build --locked --release -p haven-gateway --features gliner,xberg --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: haven-gateway-macos-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/haven-gateway
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-universal:
+    name: macOS universal release build
+    if: github.event_name != 'schedule'
+    needs: macos-release-slices
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: haven-gateway-macos-arm64
+          path: slices/arm64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: haven-gateway-macos-x86_64
+          path: slices/x86_64
+      - name: Combine and verify architectures
+        run: |
+          mkdir -p dist
+          lipo -create slices/x86_64/haven-gateway slices/arm64/haven-gateway -output dist/haven-gateway
+          lipo -verify_arch x86_64 arm64 dist/haven-gateway
+          chmod 755 dist/haven-gateway
+          lipo -info dist/haven-gateway
+          tar -czf dist/haven-gateway-macos-universal.tar.gz -C dist haven-gateway
+          cd dist
+          shasum -a 256 haven-gateway-macos-universal.tar.gz > haven-gateway-macos-universal.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: haven-gateway-macos-universal
+          path: |
+            dist/haven-gateway-macos-universal.tar.gz
+            dist/haven-gateway-macos-universal.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  audit:
+    name: RustSec audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified cargo-audit 0.23.0
+        run: |
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz \
+            --output "$RUNNER_TEMP/cargo-audit.tgz"
+          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  '"$RUNNER_TEMP/cargo-audit.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP"
+      - name: Audit locked dependencies
+        run: '"$RUNNER_TEMP/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit" audit --file Cargo.lock'

@@ -123,7 +123,10 @@ async fn ensure_index(
 }
 
 fn run_worker(base: String, cfg: SearchConfig, rx: Receiver<(String, String)>) {
-    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             tracing::error!(error = %e, "xerj worker runtime failed to start");
@@ -132,9 +135,10 @@ fn run_worker(base: String, cfg: SearchConfig, rx: Receiver<(String, String)>) {
     };
     // The client must be born on the runtime that will use it; building
     // it is synchronous (only requests are async).
-    let http = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(
-        cfg.timeout_secs.max(1),
-    )).build() {
+    let http = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(cfg.timeout_secs.max(1)))
+        .build()
+    {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(error = %e, "xerj worker http client failed to start");
@@ -217,7 +221,9 @@ pub async fn search(
     let qvecs = qwen::embed(http, cfg, std::slice::from_ref(&qtext)).await?;
     let qvec = qvecs.into_iter().next().unwrap_or_default();
     if qvec.is_empty() {
-        return Err(HavenError::Upstream("query embedding came back empty".into()));
+        return Err(HavenError::Upstream(
+            "query embedding came back empty".into(),
+        ));
     }
     let body = json!({
         "size": k,
@@ -241,7 +247,9 @@ pub async fn search(
         .map_err(|e| HavenError::Upstream(e.to_string()))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(HavenError::Upstream(format!("xerj search returned {status}")));
+        return Err(HavenError::Upstream(format!(
+            "xerj search returned {status}"
+        )));
     }
     let value: Value = resp
         .json()
@@ -369,12 +377,11 @@ mod tests {
 
     fn content_length(data: &[u8]) -> Option<usize> {
         let head = String::from_utf8_lossy(data);
-        head.split("\r\n")
-            .find_map(|l| {
-                l.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-            })
+        head.split("\r\n").find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
     }
 
     fn count_inputs(req: &str) -> usize {
@@ -442,16 +449,28 @@ mod tests {
             .iter()
             .find(|r| r.starts_with("PUT /haven_clean HTTP"))
             .expect("index creation with mapping");
-        assert!(create.contains("dense_vector"), "no dense_vector mapping: {create}");
-        assert!(create.contains(&format!("\"dims\":{MOCK_DIM}")), "wrong dims: {create}");
+        assert!(
+            create.contains("dense_vector"),
+            "no dense_vector mapping: {create}"
+        );
+        assert!(
+            create.contains(&format!("\"dims\":{MOCK_DIM}")),
+            "wrong dims: {create}"
+        );
         for n in 0..2 {
             let id = format!("doc1__p{n}");
             let put = reqs
                 .iter()
                 .find(|r| r.starts_with(&format!("PUT /haven_clean/_doc/{id} HTTP")))
                 .unwrap_or_else(|| panic!("missing passage push {id}: {reqs:?}"));
-            assert!(put.contains("\"source_id\":\"doc1\""), "clean source missing: {put}");
-            assert!(put.contains("\"vector\":[0.0,0.1"), "embedding vector missing: {put}");
+            assert!(
+                put.contains("\"source_id\":\"doc1\""),
+                "clean source missing: {put}"
+            );
+            assert!(
+                put.contains("\"vector\":[0.0,0.1"),
+                "embedding vector missing: {put}"
+            );
             assert!(
                 put.contains(&format!("\"passage_no\":{n}")),
                 "passage number missing: {put}"
@@ -489,27 +508,51 @@ mod tests {
             .iter()
             .find(|r| r.starts_with("POST /haven_clean/_search"))
             .expect("hybrid query sent to the xerj index");
-        assert!(search_req.contains("\"hybrid\""), "no hybrid query: {search_req}");
-        assert!(search_req.contains("\"fusion\":\"rrf\""), "no RRF fusion: {search_req}");
-        assert!(search_req.contains("\"match\":{\"content\""), "no BM25 leg: {search_req}");
-        assert!(search_req.contains("\"knn\":{\"field\":\"vector\""), "no kNN leg: {search_req}");
+        assert!(
+            search_req.contains("\"hybrid\""),
+            "no hybrid query: {search_req}"
+        );
+        assert!(
+            search_req.contains("\"fusion\":\"rrf\""),
+            "no RRF fusion: {search_req}"
+        );
+        assert!(
+            search_req.contains("\"match\":{\"content\""),
+            "no BM25 leg: {search_req}"
+        );
+        assert!(
+            search_req.contains("\"knn\":{\"field\":\"vector\""),
+            "no kNN leg: {search_req}"
+        );
         assert!(
             search_req.contains("\"query_vector\":[0.0,0.1"),
             "query not embedded locally: {search_req}"
         );
 
-        let hits = out.get("hits").and_then(Value::as_array).expect("hits array");
+        let hits = out
+            .get("hits")
+            .and_then(Value::as_array)
+            .expect("hits array");
         assert_eq!(hits.len(), 1, "mock answered one hit: {out}");
-        assert_eq!(hits[0]["doc_id"], json!("doc1"), "source id wins over _id: {out}");
+        assert_eq!(
+            hits[0]["doc_id"],
+            json!("doc1"),
+            "source id wins over _id: {out}"
+        );
         assert_eq!(hits[0]["score"], json!(0.033));
         let snippet = hits[0]["snippet"].as_str().expect("snippet");
-        assert!(snippet.starts_with("Article 1"), "snippet from clean content: {snippet}");
+        assert!(
+            snippet.starts_with("Article 1"),
+            "snippet from clean content: {snippet}"
+        );
     }
 
     #[test]
     fn search_without_base_url_fails_closed() {
         let cfg = SearchConfig::default();
-        let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
         let err = rt
             .block_on(async { search(&reqwest::Client::new(), &cfg, "q", 5).await })
             .expect_err("must fail closed without a sidecar");

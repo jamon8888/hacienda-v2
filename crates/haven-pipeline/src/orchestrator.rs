@@ -93,9 +93,9 @@ impl Pipeline {
             entries: entries.clone(),
         })?;
         self.store.save_clean(&doc_id, &clean)?;
-        let rec = self
-            .store
-            .write_status(path, &doc_id, "indexed", n_dets, entries.len(), version)?;
+        let rec =
+            self.store
+                .write_status(path, &doc_id, "indexed", n_dets, entries.len(), version)?;
         lock(&self.audit).append(
             "system",
             "ingest",
@@ -173,9 +173,14 @@ impl Pipeline {
             entries: entries.clone(),
         })?;
         self.store.save_clean(doc_id, &clean)?;
-        let rec = self
-            .store
-            .write_status(&path, doc_id, "annotated", resolved.len(), entries.len(), version)?;
+        let rec = self.store.write_status(
+            &path,
+            doc_id,
+            "annotated",
+            resolved.len(),
+            entries.len(),
+            version,
+        )?;
         lock(&self.audit).append(
             "user",
             "annotate",
@@ -212,7 +217,9 @@ impl Pipeline {
                 .latest_version(&self.session, doc_id)?
                 .ok_or_else(|| HavenError::NotFound(doc_id.to_string()))?,
         };
-        let map = self.manifests.restore(&self.session, doc_id, v, requested)?;
+        let map = self
+            .manifests
+            .restore(&self.session, doc_id, v, requested)?;
         lock(&self.audit).append(
             actor,
             "restore",

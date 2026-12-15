@@ -179,7 +179,12 @@ pub struct Answer {
 pub fn build_prompt(question: &str, facts: &[Fact]) -> String {
     let mut s = String::from("Facts:\n");
     for (i, f) in facts.iter().enumerate() {
-        s.push_str(&format!("[F{}] (subject: {}) {}\n", i + 1, f.subject_id, f.text));
+        s.push_str(&format!(
+            "[F{}] (subject: {}) {}\n",
+            i + 1,
+            f.subject_id,
+            f.text
+        ));
     }
     s.push_str("\nQuestion: ");
     s.push_str(question);
@@ -194,12 +199,10 @@ pub fn build_prompt(question: &str, facts: &[Fact]) -> String {
 pub fn strip_think(text: &str) -> String {
     let lower = text.to_lowercase();
     match lower.find("<think>") {
-        Some(start) => {
-            match lower[start..].find("</think>") {
-                Some(off) => text[start + off + "</think>".len()..].trim().to_string(),
-                None => String::new(),
-            }
-        }
+        Some(start) => match lower[start..].find("</think>") {
+            Some(off) => text[start + off + "</think>".len()..].trim().to_string(),
+            None => String::new(),
+        },
         None => text.trim().to_string(),
     }
 }
@@ -214,11 +217,7 @@ pub async fn answer(
     question: &str,
     facts: &[Fact],
 ) -> Answer {
-    let Some(base) = cfg
-        .answers_url
-        .as_deref()
-        .map(|s| s.trim_end_matches('/'))
-    else {
+    let Some(base) = cfg.answers_url.as_deref().map(|s| s.trim_end_matches('/')) else {
         return Answer {
             status: AnswerStatus::Unknown,
             answer: None,
@@ -270,11 +269,7 @@ pub async fn answer(
             };
         }
     };
-    let text = strip_think(
-        v["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or(""),
-    );
+    let text = strip_think(v["choices"][0]["message"]["content"].as_str().unwrap_or(""));
     if text.is_empty() {
         return Answer {
             status: AnswerStatus::Unknown,
@@ -312,7 +307,9 @@ mod tests {
         store.replace_source("docA", text);
         let (total, page) = store.list(0, 100);
         assert!(total >= 2, "article-aware facts expected, got {total}");
-        assert!(page.iter().all(|f| f.subject_id == "docA" && f.kind == "text"));
+        assert!(page
+            .iter()
+            .all(|f| f.subject_id == "docA" && f.kind == "text"));
         assert!(page.iter().any(|f| f.fact_id == "docA#p1"));
         // Re-ingest with shorter text: stale passages disappear.
         store.replace_source(

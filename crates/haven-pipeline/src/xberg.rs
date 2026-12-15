@@ -22,8 +22,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use tokio::runtime::{Builder, Runtime};
-use xberg::{ExtractionConfig, ExtractInput, OutputFormat};
 use tracing::debug;
+use xberg::{ExtractInput, ExtractionConfig, OutputFormat};
 
 use haven_common::error::{HavenError, Result};
 
@@ -37,12 +37,9 @@ pub const XBERG_EXTS: &[&str] = &[
     // UTF-8 text formats (M1 coverage preserved)
     "md", "txt", "log", "csv", "tsv", "json", "toml", "yaml", "yml", "eml",
     // pdf (native text layer)
-    "pdf",
-    // office (docx/pptx/odt/odp/rtf + legacy OLE containers)
-    "docx", "pptx", "odt", "odp", "rtf", "msg",
-    // excel (xlsx/xlsm/ods)
-    "xlsx", "xlsm", "ods",
-    // html/xml
+    "pdf", // office (docx/pptx/odt/odp/rtf + legacy OLE containers)
+    "docx", "pptx", "odt", "odp", "rtf", "msg", // excel (xlsx/xlsm/ods)
+    "xlsx", "xlsm", "ods", // html/xml
     "html", "htm", "xhtml", "xml",
 ];
 
@@ -148,8 +145,7 @@ mod tests {
             .read_raw(&fixture("sample.docx"))
             .expect("docx must extract");
         assert!(
-            doc.text.contains("Conventions de pseudonymisation")
-                && doc.text.contains("HAVEN"),
+            doc.text.contains("Conventions de pseudonymisation") && doc.text.contains("HAVEN"),
             "expected the docx fixture text, got: {}",
             doc.text
         );
