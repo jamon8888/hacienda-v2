@@ -22,7 +22,7 @@ use haven_vault::crypto::{Cipher, PlainCipher, XChaChaCipher};
 use haven_vault::manifest::ManifestStore;
 use haven_vault::namespace::NamespaceStore;
 
-use state::{build_searcher, AppState, Shared};
+use state::{build_searcher, AppState, ResponsesConversations, Shared};
 
 /// Wire the whole stack from a config. A missing `HAVEN_PASSPHRASE` falls
 /// back to a marked-plaintext dev cipher and warns (never silently).
@@ -179,6 +179,7 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
             http,
             pipeline,
             search,
+            responses_conv: Arc::new(Mutex::new(ResponsesConversations::new())),
         }),
         token,
     ))
