@@ -22,8 +22,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use tokio::runtime::{Builder, Runtime};
-use xberg::{ExtractionConfig, ExtractInput, OutputFormat};
 use tracing::debug;
+use xberg::{ExtractInput, ExtractionConfig, OutputFormat};
 
 use haven_common::error::{HavenError, Result};
 
@@ -37,12 +37,9 @@ pub const XBERG_EXTS: &[&str] = &[
     // UTF-8 text formats (M1 coverage preserved)
     "md", "txt", "log", "csv", "tsv", "json", "toml", "yaml", "yml", "eml",
     // pdf (native text layer)
-    "pdf",
-    // office (docx/pptx/odt/odp/rtf + legacy OLE containers)
-    "docx", "pptx", "odt", "odp", "rtf", "msg",
-    // excel (xlsx/xlsm/ods)
-    "xlsx", "xlsm", "ods",
-    // html/xml
+    "pdf", // office (docx/pptx/odt/odp/rtf + legacy OLE containers)
+    "docx", "pptx", "odt", "odp", "rtf", "msg", // excel (xlsx/xlsm/ods)
+    "xlsx", "xlsm", "ods", // html/xml
     "html", "htm", "xhtml", "xml",
 ];
 
@@ -145,8 +142,7 @@ mod tests {
             .read_raw(&fixture("sample.docx"))
             .expect("docx must extract");
         assert!(
-            doc.text.contains("Conventions de pseudonymisation")
-                && doc.text.contains("HAVEN"),
+            doc.text.contains("Conventions de pseudonymisation") && doc.text.contains("HAVEN"),
             "expected the docx fixture text, got: {}",
             doc.text
         );
@@ -173,6 +169,88 @@ mod tests {
             matches!(err, HavenError::NotFound(_)),
             "expected NotFound, got: {err}"
         );
+    }
+
+    #[test]
+    fn pptx_fixture_extracts_slides() {
+        let doc = XbergExtractor
+            .read_raw(&fixture("sample.pptx"))
+            .expect("pptx must extract");
+        // Format gate (xberg 1.5.5): the pptx extractor surfaces slide
+        // text and image references but not speaker notes, so notes
+        // cannot reach the mirror through this engine. If a pinned
+        // engine bump starts emitting notes, sanitize::screen plus
+        // detection/tokenization treat them like any other slide text.
+        assert!(
+            doc.text.contains("Revue créancier Jean Dupont"),
+            "expected the slide title, got: {}",
+            doc.text
+        );
+        assert!(
+            doc.text.contains("conteste la facture"),
+            "expected the slide body, got: {}",
+            doc.text
+        );
+        assert!(
+            !doc.text.contains("Note interne"),
+            "speaker notes must not surface (engine gate): {}",
+            doc.text
+        );
+    }
+
+    #[test]
+    fn eml_fixture_extracts_body() {
+        let doc = XbergExtractor
+            .read_raw(&fixture("sample.eml"))
+            .expect("eml must extract");
+        assert!(
+            doc.text.contains("Veuillez trouver"),
+            "expected the email body, got: {}",
+            doc.text
+        );
+    }
+
+    #[test]
+    fn html_fixture_extracts_body_text() {
+        let doc = XbergExtractor
+            .read_raw(&fixture("sample.html"))
+            .expect("html must extract");
+        assert!(
+            doc.text.contains("Note interne - dossier Dupont"),
+            "expected the HTML heading, got: {}",
+            doc.text
+        );
+    }
+
+    #[test]
+    fn xlsx_with_embedded_image_extracts_without_bytes() {
+        let doc = XbergExtractor
+            .read_raw(&fixture("sample_with_image.xlsx"))
+            .expect("xlsx with embedded image must extract");
+        assert!(
+            !doc.text.contains("HAVENFAKEIMAGEBYTES"),
+            "embedded image bytes must never surface as text: {}",
+            doc.text
+        );
+    }
+
+    #[test]
+    fn hostile_fixtures_are_refused_not_guessed() {
+        // The binary .eml is text-sniffed by the engine rather than
+        // refused; the mirror screening pass drops binary garbage
+        // (covered by the sanitize unit tests and the formats
+        // integration tests), so the engine-level refusal is asserted
+        // for the zip containers here.
+        for name in ["hostile.xlsx", "hostile.pptx"] {
+            let err = XbergExtractor
+                .read_raw(&fixture(name))
+                .err()
+                .unwrap_or_else(|| panic!("{name} must be refused"));
+            assert!(
+                matches!(err, HavenError::Upstream(_) | HavenError::NotFound(_)),
+                "{name}: expected refusal error, got: {err}"
+            );
+        }
     }
 
     #[test]

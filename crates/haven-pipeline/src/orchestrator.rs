@@ -25,6 +25,7 @@ use crate::mirror_state::{
     StageStatus,
 };
 use crate::reindexer::Reindexer;
+use crate::sanitize;
 use crate::store::DocumentStore;
 use crate::tokenizer::tokenize;
 
@@ -179,6 +180,29 @@ impl Pipeline {
                 continue;
             }
 
+            // Unsupported containers (executables, archives, macro Office
+            // formats, iWork packages) fail closed into quarantine with a
+            // steward-facing reason; their bytes never reach the mirror.
+            if sanitize::is_unsupported_document(&source) {
+                remove_if_present(&destination)?;
+                report.quarantined_documents += 1;
+                state.documents.insert(
+                    doc_id.clone(),
+                    MirrorDocumentState {
+                        doc_id,
+                        content_hash: hash,
+                        extraction: StageState::new(StageStatus::Failed, "unsupported"),
+                        detection: StageState::not_applicable(),
+                        tokenization: StageState::not_applicable(),
+                        review: ReviewState::Pending {
+                            reason: "unsupported_format".to_string(),
+                        },
+                        mirror_path,
+                    },
+                );
+                continue;
+            }
+
             // Extraction. A failure is quarantine-worthy, never a reason to
             // echo a source path or an engine error into the mirror/API.
             let raw = match self.store.read_raw(&source) {
@@ -206,7 +230,11 @@ impl Pipeline {
                     continue;
                 }
             };
-            let extraction_low = raw.confidence < floor || raw.text.trim().is_empty();
+            // HCV2-13 screening: embedded images/attachments become
+            // withheld stubs, email headers and HTML metadata are dropped,
+            // before detection/tokenization or any downstream copy.
+            let raw_text = sanitize::screen(&raw.text);
+            let extraction_low = raw.confidence < floor || raw_text.trim().is_empty();
             let mut extraction = StageState::new(
                 if extraction_low {
                     StageStatus::LowConfidence
@@ -219,7 +247,7 @@ impl Pipeline {
 
             // Detection. The weakest resolved span decides whether detection
             // is certain enough to publish; an empty span set is fully sure.
-            let detections = resolve_with_manual_priority(self.detector.detect(&raw.text));
+            let detections = resolve_with_manual_priority(self.detector.detect(&raw_text));
             let min_score = detections.iter().map(|d| d.score).fold(1.0f32, f32::min);
             let detection_low = min_score < floor;
             let mut detection = StageState::new(
@@ -236,7 +264,7 @@ impl Pipeline {
             // the steward can review consistent state; nothing is published.
             let (clean, entries) = {
                 let mut ns = lock(&self.ns);
-                let doc = tokenize(&raw.text, &detections, &self.session, &mut ns, now_millis());
+                let doc = tokenize(&raw_text, &detections, &self.session, &mut ns, now_millis());
                 self.ns_store.save(&ns)?;
                 (doc.clean_text, doc.entries)
             };
@@ -387,7 +415,10 @@ impl Pipeline {
                     if !crate::store::SKIP_DIRS.contains(&name.as_ref()) {
                         pending.push(source);
                     }
-                } else if self.store.supported(&source) || is_withheld_image(&source) {
+                } else if self.store.supported(&source)
+                    || is_withheld_image(&source)
+                    || sanitize::is_unsupported_document(&source)
+                {
                     sources.push(source);
                 }
             }
