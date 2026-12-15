@@ -153,6 +153,7 @@ pub fn assemble(config: HavenConfig) -> Result<(Shared, String)> {
         ns: Arc::new(Mutex::new(ns)),
         ns_store: ns_store.clone(),
         session,
+        mirror_min_confidence: config.mirror.min_confidence,
     });
 
     let token = match &config.server.token {

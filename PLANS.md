@@ -63,3 +63,56 @@ protocol-neutral. Evidence: `docs/evidence/messages-phase1-canary.md`.
 - `cargo clippy -p haven-gateway --all-targets -- -D warnings` — exit 0.
 - `cargo fmt --all -- --check` — clean.
 - Tests were not added or run in this slice (per task scope).
+
+## HCV2-11 incremental mirror and quarantine (issue #12, 2026-12-15)
+
+Built only on the accepted HCV2-10 branch (`jamon8888/hacienda-mirror`,
+0f6fd53). Scope: text formats only; OCR/PDF and broader formats stay in
+HCV2-12/13.
+
+### Design
+
+- `MirrorStateStore` persists `.haven/mirror_state.json` in the trusted area.
+  It holds opaque doc ids, source-byte content hashes, per-stage outcomes
+  (extraction/detection/tokenization), review state and pseudonymized output
+  paths. No source path, extracted text or entity value is written there or
+  to the mirror. State paths are validated as safe relatives on load.
+- `Pipeline::build_mirror` now scans sources, hashes each file, and reuses the
+  cached result on a hash hit: no re-extraction, re-detection, re-tokenization
+  or namespace mutation. Only new/changed outputs are written, each through a
+  temp-file + rename; stale outputs are unlinked. Quarantined docs are
+  explicitly removed from the mirror.
+- Extraction errors, sub-floor `RawDoc.confidence` (or empty text), and any
+  resolved detection below `[mirror] min_confidence` set `ReviewState::Pending`
+  and keep the document absent. Review survives restart because it is read
+  from trusted state before any publish decision.
+- `POST /v1/mirror/quarantine/{doc_id}/clear` requires the REST bearer token,
+  `x-haven-surface: ui`, and a distinct `[mirror] steward_token`; no token
+  configured means fail closed. Clearance is audited by actor and doc id only.
+  `GET /v1/mirror/status` exposes stage/review states without paths or values.
+
+### Verification
+
+- `cargo check --workspace --all-targets` — exit 0 (isolated `CARGO_TARGET_DIR`;
+  the machine-wide shared target dir holds stale cross-worktree artifacts).
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo test --workspace --no-fail-fast` — all suites pass except the
+  pre-existing `responses_streams_tool_round_trip_and_follow_up_turn`
+  (403 vs 200), reproduced unchanged at clean HEAD in a detached worktree.
+- New `crates/haven-gateway/tests/mirror_incremental.rs`: 4 synthetic
+  bilingual tests (cache/unchanged, changed, low-confidence + failed
+  quarantine, restart + authenticated clearance). `mirror_state.rs` adds 2
+  unit tests. Existing `mirror.rs` (6 tests) still passes.
+- `rustfmt` applied to touched files; pre-existing formatting drift in other
+  files was left untouched to keep the diff scoped.
+
+### Limitations
+
+- No filesystem watcher daemon: refresh is triggered by `POST /v1/mirror/build`
+  (the content-hash cache is the incremental core the issue asks for).
+- Steward clearance uses a configured bearer-style credential plus a UI
+  surface header; full presence proof/unlock is HCV2-16/17.
+- The in-tree text engine always reports extraction confidence 1.0, so
+  low-confidence *extraction* is a seam for future OCR engines; the tested
+  in-tree uncertain cases are failed decode and low-confidence detection.
+- OCR/PDF/metadata and other formats remain out of scope (HCV2-12/13).
