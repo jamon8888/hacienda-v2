@@ -179,9 +179,18 @@ async fn responses_streams_tool_round_trip_and_follow_up_turn() {
     let requests = captured.lock().expect("capture lock").clone();
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].uri, "/v1/responses");
-    assert_eq!(requests[0].body, first);
-    assert_eq!(requests[1].body, tool_result);
-    assert_eq!(requests[2].body, follow_up);
+    // The gateway re-serializes the transformed envelope (serde_json key
+    // order), so equality is semantic: every opaque field and string value
+    // must survive unchanged (wire contract: opaque fields preserved
+    // byte-semantically, not byte-identically).
+    let assert_semantically_equal = |outbound: &[u8], inbound: &[u8], turn: &str| {
+        let outbound: Value = serde_json::from_slice(outbound).expect("outbound JSON");
+        let inbound: Value = serde_json::from_slice(inbound).expect("inbound JSON");
+        assert_eq!(outbound, inbound, "{turn}: transformed envelope diverged");
+    };
+    assert_semantically_equal(&requests[0].body, first, "first turn");
+    assert_semantically_equal(&requests[1].body, tool_result, "tool turn");
+    assert_semantically_equal(&requests[2].body, follow_up, "follow-up turn");
     for request in &requests {
         assert_eq!(
             request.headers["authorization"],

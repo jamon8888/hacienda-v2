@@ -233,6 +233,19 @@ fn tokenize_responses_item(
     let object = item
         .as_object_mut()
         .ok_or_else(|| HavenError::PolicyDenied("unsupported Responses input item".into()))?;
+
+    // EasyInputMessage: a bare {role, content} item without a "type"
+    // discriminator - the shape real Codex clients send for plain turns
+    // (recorded-session evidence, HCV2-01). Its content follows the same
+    // rules as a typed message: strings and text blocks are tokenized,
+    // media and unknown blocks fail closed.
+    if object.contains_key("role") && !object.contains_key("type") {
+        let content = object
+            .get_mut("content")
+            .ok_or_else(|| HavenError::PolicyDenied("Responses message has no content".into()))?;
+        return tokenize_responses_content(content, detector, ns, entries);
+    }
+
     let item_type = object
         .get("type")
         .and_then(Value::as_str)

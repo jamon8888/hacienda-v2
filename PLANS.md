@@ -63,3 +63,35 @@ protocol-neutral. Evidence: `docs/evidence/messages-phase1-canary.md`.
 - `cargo clippy -p haven-gateway --all-targets -- -D warnings` — exit 0.
 - `cargo fmt --all -- --check` — clean.
 - Tests were not added or run in this slice (per task scope).
+
+## HCV2-01 session capture/replay harness (2026-12-15)
+
+Added `haven-gateway::capture` (capture store, canary report, scripted
+loopback provider stub), the `provider-stub` binary, two recorded session
+fixtures (Claude Messages + Codex Responses, 3 turns each: prompt → tool
+roundtrip → follow-up) and the `sessions_replay` harness tests. Replay
+asserts URL/header/body capture, terminal events, completed answers,
+opaque-field and header fidelity, byte-exact response relay, and a
+canary report with zero outbound (URL/headers/body) and error-path
+occurrences for all four seeded canary surfaces (prompt, path, tool
+argument, tool result).
+
+Findings en route:
+
+- The Responses walker refused untyped `{role, content}` input items
+  (EasyInputMessage, the shape real Codex clients send) — it broke the
+  existing `responses.rs` streaming test with a 403 and would have broken
+  any replayed Codex session. Fixed in `proxy.rs`; the same test also
+  asserted byte-equality of the re-serialized outbound JSON (impossible
+  under serde_json key sorting) and was repaired to semantic equality.
+- Client-visible responses contain exactly the canary occurrences the
+  scripted provider itself emitted; the zero-egress guarantee covers the
+  outbound surfaces and the error path (as the wire contract specifies).
+
+Verification: `cargo test --workspace` 78 passed / 0 failed; clippy
+`-D warnings` clean; fmt clean. Reference-machine measurements
+(i7-3520M, 16 GiB): full 3-turn session replay mean 42 ms (Messages) /
+44 ms (Responses), p95 46/51 ms. Evidence:
+`docs/evidence/hcv2-01-session-capture-baseline.md`. Remaining gate:
+one recorded session per real desktop client (launch with a sandboxed
+base-URL env override; do not edit live client config).
