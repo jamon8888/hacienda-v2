@@ -1,0 +1,203 @@
+{
+  "client": "claude-code (synthetic fixture)",
+  "protocol": "anthropic-messages",
+  "route": "/v1/messages",
+  "canaries": [
+    {
+      "id": "email-in-prompt",
+      "value": "marie.dubois.canary@example.invalid",
+      "seeded_in": ["prompt (turn 1 user text, echoed turn 2)"]
+    },
+    {
+      "id": "iban-in-path",
+      "value": "FR1420041010050500013M02606",
+      "seeded_in": ["entity inside a file path (turn 1 user text, echoed turn 2)"]
+    },
+    {
+      "id": "phone-in-tool-argument",
+      "value": "+33142685300",
+      "seeded_in": ["tool argument (model-issued, echoed in turn 2 tool_use input)"]
+    },
+    {
+      "id": "dob-in-tool-result",
+      "value": "1978-03-14",
+      "seeded_in": ["tool result (turn 2 tool_result content)"]
+    }
+  ],
+  "turns": [
+    {
+      "name": "initial prompt seeds email + path canaries, defines tools",
+      "request_headers": {
+        "accept": "text/event-stream",
+        "anthropic-beta": "prompt-caching-2024-07-31",
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+        "x-api-key": "synthetic-agent-key-not-a-real-credential",
+        "x-client-debug-note": "header outside the forward allowlist"
+      },
+      "request_body": {
+        "model": "claude-sonnet-fixture",
+        "max_tokens": 1024,
+        "stream": true,
+        "system": [
+          {
+            "type": "text",
+            "text": "You are a synthetic fixture assistant. Be brief.",
+            "cache_control": { "type": "ephemeral" }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Open the memo at /matters/FR1420041010050500013M02606/scan.pdf and summarize it for marie.dubois.canary@example.invalid."
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "read_memo",
+            "description": "synthetic memo reader",
+            "input_schema": {
+              "type": "object",
+              "properties": { "path": { "type": "string" } },
+              "required": ["path"]
+            }
+          }
+        ],
+        "metadata": { "user_id": "fixture-user-7" }
+      },
+      "stub_response": {
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"],
+          ["cache-control", "no-cache"]
+        ],
+        "body": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture_tool\",\"role\":\"assistant\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01memo\",\"name\":\"read_memo\",\"input\":{}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"/matters/FR1420041010050500013M02606/scan.pdf\\\",\\\"contact\\\":\\\"+33142685300\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      },
+      "expect": {
+        "terminal_event": "message_stop",
+        "tool_calls_in_response": 1
+      }
+    },
+    {
+      "name": "tool roundtrip: echoed tool_use (phone canary) + tool_result (dob canary); completed answer with token split across stream events",
+      "request_headers": {
+        "accept": "text/event-stream",
+        "anthropic-beta": "prompt-caching-2024-07-31",
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+        "x-api-key": "synthetic-agent-key-not-a-real-credential",
+        "x-client-debug-note": "header outside the forward allowlist"
+      },
+      "request_body": {
+        "model": "claude-sonnet-fixture",
+        "max_tokens": 1024,
+        "stream": true,
+        "system": [
+          {
+            "type": "text",
+            "text": "You are a synthetic fixture assistant. Be brief.",
+            "cache_control": { "type": "ephemeral" }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Open the memo at /matters/FR1420041010050500013M02606/scan.pdf and summarize it for marie.dubois.canary@example.invalid."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01memo",
+                "name": "read_memo",
+                "input": {
+                  "path": "/matters/FR1420041010050500013M02606/scan.pdf",
+                  "contact": "+33142685300"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01memo",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Memo scan page 2: subject born 1978-03-14, account FR1420041010050500013M02606."
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "read_memo",
+            "description": "synthetic memo reader",
+            "input_schema": {
+              "type": "object",
+              "properties": { "path": { "type": "string" } },
+              "required": ["path"]
+            }
+          }
+        ],
+        "metadata": { "user_id": "fixture-user-7" }
+      },
+      "stub_response": {
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"],
+          ["cache-control", "no-cache"]
+        ],
+        "body": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture_answer\",\"role\":\"assistant\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Summary for {{half1:Email}}\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"{{half2:Email}}: dossier summarized.\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      },
+      "expect": {
+        "terminal_event": "message_stop",
+        "completed_answer": true
+      }
+    },
+    {
+      "name": "follow-up continuation turn",
+      "request_headers": {
+        "accept": "text/event-stream",
+        "anthropic-beta": "prompt-caching-2024-07-31",
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+        "x-api-key": "synthetic-agent-key-not-a-real-credential",
+        "x-client-debug-note": "header outside the forward allowlist"
+      },
+      "request_body": {
+        "model": "claude-sonnet-fixture",
+        "max_tokens": 256,
+        "stream": true,
+        "messages": [
+          { "role": "user", "content": [{ "type": "text", "text": "Confirm the summary in one line." }] }
+        ],
+        "metadata": { "user_id": "fixture-user-7" }
+      },
+      "stub_response": {
+        "status": 200,
+        "headers": [["content-type", "text/event-stream"]],
+        "body": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture_followup\",\"role\":\"assistant\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Confirmed: summary delivered.\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      },
+      "expect": {
+        "terminal_event": "message_stop",
+        "completed_answer": true
+      }
+    }
+  ]
+}

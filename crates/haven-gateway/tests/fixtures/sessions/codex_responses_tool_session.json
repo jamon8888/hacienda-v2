@@ -1,0 +1,157 @@
+{
+  "client": "codex (synthetic fixture)",
+  "protocol": "openai-responses",
+  "route": "/v1/responses",
+  "canaries": [
+    {
+      "id": "email-in-prompt",
+      "value": "marie.dubois.canary@example.invalid",
+      "seeded_in": ["prompt (turn 1 instructions)"]
+    },
+    {
+      "id": "iban-in-path",
+      "value": "FR1420041010050500013M02606",
+      "seeded_in": ["entity inside a file path (turn 1 user input_text)"]
+    },
+    {
+      "id": "phone-in-tool-argument",
+      "value": "+33142685300",
+      "seeded_in": ["tool argument (model-issued function_call, echoed in turn 2)"]
+    },
+    {
+      "id": "dob-in-tool-result",
+      "value": "1978-03-14",
+      "seeded_in": ["tool result (turn 2 function_call_output)"]
+    }
+  ],
+  "turns": [
+    {
+      "name": "initial prompt seeds email (instructions) + path (input) canaries, defines tools",
+      "request_headers": {
+        "accept": "text/event-stream",
+        "authorization": "Bearer synthetic-not-a-real-token",
+        "content-type": "application/json",
+        "openai-beta": "responses=experimental",
+        "x-client-debug-note": "header outside the forward allowlist",
+        "x-stainless-os": "macos",
+        "x-stainless-retry-count": "0"
+      },
+      "request_body": {
+        "model": "gpt-fixture",
+        "stream": true,
+        "instructions": "You are a synthetic fixture assistant working for marie.dubois.canary@example.invalid.",
+        "input": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Open the memo at /matters/FR1420041010050500013M02606/scan.pdf and summarize it."
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "type": "function",
+            "name": "read_memo",
+            "description": "synthetic memo reader",
+            "parameters": {
+              "type": "object",
+              "properties": { "path": { "type": "string" } },
+              "required": ["path"]
+            }
+          }
+        ],
+        "reasoning": { "effort": "low", "summary": "auto" },
+        "metadata": { "opaque_extension": { "future_field": [1, "keep-me"] } }
+      },
+      "stub_response": {
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"],
+          ["cache-control", "no-cache"]
+        ],
+        "body": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture_tool\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"item_call_memo\",\"type\":\"function_call\",\"call_id\":\"call_memo\",\"name\":\"read_memo\",\"arguments\":\"\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_call_memo\",\"delta\":\"{\\\"path\\\":\\\"/matters/FR1420041010050500013M02606/scan.pdf\\\",\\\"contact\\\":\\\"+33142685300\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_call_memo\",\"arguments\":\"{\\\"path\\\":\\\"/matters/FR1420041010050500013M02606/scan.pdf\\\",\\\"contact\\\":\\\"+33142685300\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"item_call_memo\",\"type\":\"function_call\",\"call_id\":\"call_memo\",\"name\":\"read_memo\",\"arguments\":\"{\\\"path\\\":\\\"/matters/FR1420041010050500013M02606/scan.pdf\\\",\\\"contact\\\":\\\"+33142685300\\\"}\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture_tool\",\"status\":\"completed\",\"output\":[{\"id\":\"item_call_memo\",\"type\":\"function_call\",\"call_id\":\"call_memo\",\"name\":\"read_memo\",\"arguments\":\"{\\\"path\\\":\\\"/matters/FR1420041010050500013M02606/scan.pdf\\\",\\\"contact\\\":\\\"+33142685300\\\"}\"}]}}\n\n"
+      },
+      "expect": {
+        "terminal_event": "response.completed",
+        "tool_calls_in_response": 1
+      }
+    },
+    {
+      "name": "tool roundtrip: echoed function_call (phone canary) + function_call_output (dob canary); completed answer with token split across stream events",
+      "request_headers": {
+        "accept": "text/event-stream",
+        "authorization": "Bearer synthetic-not-a-real-token",
+        "content-type": "application/json",
+        "openai-beta": "responses=experimental",
+        "x-client-debug-note": "header outside the forward allowlist",
+        "x-stainless-os": "macos",
+        "x-stainless-retry-count": "0"
+      },
+      "request_body": {
+        "model": "gpt-fixture",
+        "stream": true,
+        "previous_response_id": "resp_fixture_tool",
+        "input": [
+          {
+            "type": "function_call",
+            "id": "item_call_memo",
+            "call_id": "call_memo",
+            "name": "read_memo",
+            "arguments": "{\"path\":\"/matters/FR1420041010050500013M02606/scan.pdf\",\"contact\":\"+33142685300\"}"
+          },
+          {
+            "type": "function_call_output",
+            "call_id": "call_memo",
+            "output": "Memo scan page 2: subject born 1978-03-14, account FR1420041010050500013M02606."
+          }
+        ],
+        "reasoning": { "effort": "low", "summary": "auto" },
+        "metadata": { "opaque_extension": { "future_field": [1, "keep-me"] } }
+      },
+      "stub_response": {
+        "status": 200,
+        "headers": [
+          ["content-type", "text/event-stream"],
+          ["cache-control", "no-cache"]
+        ],
+        "body": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture_answer\",\"status\":\"in_progress\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"item_text_answer\",\"delta\":\"Summary for {{half1:Email}}\"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"item_text_answer\",\"delta\":\"{{half2:Email}}: dossier summarized.\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture_answer\",\"status\":\"completed\",\"output\":[{\"id\":\"item_text_answer\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Summary for {{half1:Email}}{{half2:Email}}: dossier summarized.\"}]}]}}\n\n"
+      },
+      "expect": {
+        "terminal_event": "response.completed",
+        "completed_answer": true
+      }
+    },
+    {
+      "name": "follow-up continuation turn",
+      "request_headers": {
+        "accept": "text/event-stream",
+        "authorization": "Bearer synthetic-not-a-real-token",
+        "content-type": "application/json",
+        "openai-beta": "responses=experimental",
+        "x-stainless-os": "macos",
+        "x-stainless-retry-count": "0"
+      },
+      "request_body": {
+        "model": "gpt-fixture",
+        "stream": true,
+        "previous_response_id": "resp_fixture_answer",
+        "input": [
+          { "role": "user", "content": [{ "type": "input_text", "text": "Confirm the summary in one line." }] }
+        ],
+        "metadata": { "opaque_extension": { "future_field": [1, "keep-me"] } }
+      },
+      "stub_response": {
+        "status": 200,
+        "headers": [["content-type", "text/event-stream"]],
+        "body": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture_followup\",\"status\":\"in_progress\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"item_text_followup\",\"delta\":\"Confirmed: summary delivered.\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture_followup\",\"status\":\"completed\",\"output\":[{\"id\":\"item_text_followup\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Confirmed: summary delivered.\"}]}]}}\n\n"
+      },
+      "expect": {
+        "terminal_event": "response.completed",
+        "completed_answer": true
+      }
+    }
+  ]
+}

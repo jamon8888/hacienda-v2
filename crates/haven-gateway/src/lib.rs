@@ -3,6 +3,7 @@
 //! is a thin binary over this crate so integration tests can build the
 //! exact same stack.
 
+pub mod capture;
 pub mod proxy;
 pub mod routes;
 pub mod state;
