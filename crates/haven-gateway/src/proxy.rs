@@ -12,7 +12,10 @@
 //! therefore does not require the HAVEN bearer token; the loopback bind is
 //! the boundary (PRD chapter 8, trust boundaries).
 
+use std::collections::HashSet;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -20,6 +23,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::Stream;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tracing::info;
@@ -31,7 +35,7 @@ use haven_pipeline::{now_millis, resolve_with_manual_priority, tokenize};
 use haven_vault::manifest::{Manifest, ManifestEntry};
 
 use crate::routes::ApiError;
-use crate::state::Shared;
+use crate::state::{ResponsesConversations, Shared};
 
 const PROXY_SESSION: &str = "proxy";
 
@@ -81,9 +85,12 @@ async fn openai(
     pass(st, headers, &mut body).await
 }
 
-/// Codex Responses proxy. Only the documented text-bearing input fields are
-/// rewritten; opaque envelope fields stay intact. The response body remains
-/// a byte stream so SSE event boundaries and terminal events are preserved.
+/// Codex Responses proxy (HCV2-08). Only the documented text-bearing input
+/// fields are rewritten; opaque envelope fields stay intact. Continuation
+/// via `previous_response_id` is validated against observed response IDs,
+/// and tool-call/result pairing is enforced across turns. The response
+/// body remains a byte stream so SSE event boundaries and terminal events
+/// are preserved; a tap observes response IDs without altering bytes.
 async fn responses(
     State(st): State<Shared>,
     headers: HeaderMap,
@@ -99,11 +106,20 @@ async fn responses(
         );
     }
     let mut request: Value = serde_json::from_slice(&body).map_err(HavenError::Json)?;
+    let previous_response_id = request
+        .get("previous_response_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    {
+        let mut conv = haven_pipeline::orchestrator::lock(&st.responses_conv);
+        conv.validate_continuation(previous_response_id.as_deref())?;
+    }
     let mut entries = Vec::new();
     tokenize_responses_request(
         &mut request,
         st.pipeline.detector.as_ref(),
         &st.pipeline.ns,
+        &st.responses_conv,
         &mut entries,
     )?;
 
@@ -184,16 +200,132 @@ async fn responses(
             builder = builder.header(name, value);
         }
     }
+    let tapped = TapStream::new(upstream.bytes_stream(), st.responses_conv.clone());
     let response = builder
-        .body(Body::from_stream(upstream.bytes_stream()))
+        .body(Body::from_stream(tapped))
         .map_err(|e| HavenError::Upstream(format!("responses stream: {e}")))?;
     Ok(response)
+}
+
+/// Stream wrapper that observes response IDs and tool-call IDs while
+/// forwarding bytes unchanged. Buffers only enough to recognize SSE
+/// `data:` lines carrying response/tool events (and JSON `id` fields).
+struct TapStream<S> {
+    inner: S,
+    conv: Arc<Mutex<ResponsesConversations>>,
+    buffer: Vec<u8>,
+    registered: HashSet<String>,
+}
+
+impl<S> TapStream<S> {
+    fn new(inner: S, conv: Arc<Mutex<ResponsesConversations>>) -> Self {
+        Self {
+            inner,
+            conv,
+            buffer: Vec::new(),
+            registered: HashSet::new(),
+        }
+    }
+
+    fn observe(&mut self, chunk: &[u8]) {
+        self.buffer.extend_from_slice(chunk);
+        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=pos).collect();
+            let text = String::from_utf8_lossy(&line);
+            let (resp_id, call_ids) = extract_observed_ids(&text);
+            let mut tracker = haven_pipeline::orchestrator::lock(&self.conv);
+            if let Some(id) = resp_id {
+                if self.registered.insert(id.clone()) {
+                    tracker.register_response(id);
+                }
+            }
+            for call_id in call_ids {
+                tracker.register_tool_call(&call_id);
+            }
+        }
+        if self.buffer.len() > 64 * 1024 {
+            self.buffer.clear();
+        }
+    }
+}
+
+impl<S> Stream for TapStream<S>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    type Item = Result<Bytes, reqwest::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match Pin::new(&mut self.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(bytes))) => {
+                self.observe(&bytes);
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            other => other,
+        }
+    }
+}
+
+/// Extract (response_id, tool_call_ids) observed in one SSE/JSON line.
+fn extract_observed_ids(line: &str) -> (Option<String>, Vec<String>) {
+    let payload = line
+        .strip_prefix("data:")
+        .map(str::trim)
+        .unwrap_or(line.trim());
+    if payload.is_empty() || payload == "[DONE]" {
+        return (None, Vec::new());
+    }
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return (None, Vec::new());
+    };
+    let resp_id = value
+        .get("response")
+        .and_then(|r| r.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            if value.get("object").and_then(Value::as_str) == Some("response")
+                || value.get("output").is_some()
+            {
+                value.get("id").and_then(Value::as_str).map(str::to_string)
+            } else {
+                None
+            }
+        });
+    // Tool calls appear in streamed output items and in completed output.
+    let mut call_ids = Vec::new();
+    let mut collect = |v: &Value| {
+        if v.get("type").and_then(Value::as_str) == Some("function_call") {
+            if let Some(cid) = v.get("call_id").and_then(Value::as_str) {
+                call_ids.push(cid.to_string());
+            }
+        }
+    };
+    if let Some(item) = value.get("item") {
+        collect(item);
+    }
+    if let Some(output) = value
+        .get("response")
+        .and_then(|r| r.get("output"))
+        .and_then(Value::as_array)
+    {
+        for item in output {
+            collect(item);
+        }
+    }
+    if let Some(output) = value.get("output").and_then(Value::as_array) {
+        for item in output {
+            collect(item);
+        }
+    }
+    (resp_id, call_ids)
 }
 
 fn tokenize_responses_request(
     request: &mut Value,
     detector: &dyn Detector,
     ns: &Arc<Mutex<SessionNS>>,
+    conv: &Arc<Mutex<ResponsesConversations>>,
     entries: &mut Vec<ManifestEntry>,
 ) -> Result<(), ApiError> {
     let object = request.as_object_mut().ok_or_else(|| {
@@ -208,7 +340,7 @@ fn tokenize_responses_request(
             Value::String(_) => tokenize_responses_text(input, detector, ns, entries)?,
             Value::Array(items) => {
                 for item in items {
-                    tokenize_responses_item(item, detector, ns, entries)?;
+                    tokenize_responses_item(item, detector, ns, conv, entries)?;
                 }
             }
             _ => {
@@ -225,6 +357,7 @@ fn tokenize_responses_item(
     item: &mut Value,
     detector: &dyn Detector,
     ns: &Arc<Mutex<SessionNS>>,
+    conv: &Arc<Mutex<ResponsesConversations>>,
     entries: &mut Vec<ManifestEntry>,
 ) -> Result<(), ApiError> {
     if let Value::String(_) = item {
@@ -233,25 +366,50 @@ fn tokenize_responses_item(
     let object = item
         .as_object_mut()
         .ok_or_else(|| HavenError::PolicyDenied("unsupported Responses input item".into()))?;
+    // The Responses API accepts message objects with only `role` and
+    // `content`; `type: "message"` is optional in this shorthand form
+    // (Codex sends it this way).
+    if !object.contains_key("type") && object.contains_key("role") {
+        return tokenize_responses_message(object, detector, ns, entries);
+    }
     let item_type = object
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| HavenError::PolicyDenied("untyped Responses input item".into()))?;
 
     match item_type {
-        "message" => {
-            let content = object.get_mut("content").ok_or_else(|| {
-                HavenError::PolicyDenied("Responses message has no content".into())
-            })?;
-            tokenize_responses_content(content, detector, ns, entries)?;
-        }
+        "message" => tokenize_responses_message(object, detector, ns, entries)?,
         "function_call_output" => {
+            // Pairing enforcement (HCV2-08): the result must reference a
+            // previously registered call; duplicates fail closed. The
+            // `call_id` itself is opaque protocol state and stays intact.
+            let call_id = object
+                .get("call_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    HavenError::PolicyDenied("Responses function output has no call_id".into())
+                })?
+                .to_string();
+            {
+                let mut tracker = haven_pipeline::orchestrator::lock(conv);
+                tracker.complete_tool_call(&call_id)?;
+            }
             let output = object.get_mut("output").ok_or_else(|| {
                 HavenError::PolicyDenied("Responses function output is missing".into())
             })?;
             tokenize_responses_text(output, detector, ns, entries)?;
         }
         "function_call" => {
+            // Register the call for later pairing validation, then
+            // tokenize its arguments (the only text-bearing field).
+            let call_id = object
+                .get("call_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if let Some(call_id) = call_id {
+                let mut tracker = haven_pipeline::orchestrator::lock(conv);
+                tracker.register_tool_call(&call_id);
+            }
             let arguments = object.get_mut("arguments").ok_or_else(|| {
                 HavenError::PolicyDenied("Responses function arguments are missing".into())
             })?;
@@ -267,6 +425,25 @@ fn tokenize_responses_item(
         }
     }
     Ok(())
+}
+
+fn tokenize_responses_message(
+    object: &mut serde_json::Map<String, Value>,
+    detector: &dyn Detector,
+    ns: &Arc<Mutex<SessionNS>>,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), ApiError> {
+    let role = object
+        .get("role")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HavenError::PolicyDenied("Responses message has no valid role".into()))?;
+    if !matches!(role, "system" | "developer" | "user" | "assistant") {
+        return Err(HavenError::PolicyDenied("unsupported Responses message role".into()).into());
+    }
+    let content = object
+        .get_mut("content")
+        .ok_or_else(|| HavenError::PolicyDenied("Responses message has no content".into()))?;
+    tokenize_responses_content(content, detector, ns, entries)
 }
 
 fn tokenize_responses_content(
@@ -851,7 +1028,6 @@ mod tests {
 
     #[test]
     fn detection_helper_manual_priority_in_proxy_path() {
-        // sanity: resolve keeps manual over auto (see detector tests for depth)
         let d = Detection {
             kind: EntityKind::Person,
             start: 0,
@@ -861,5 +1037,81 @@ mod tests {
         };
         let r = resolve_with_manual_priority(vec![d]);
         assert_eq!(r.len(), 1);
+    }
+
+    #[test]
+    fn extract_response_id_from_sse_lines() {
+        assert_eq!(
+            extract_observed_ids(
+                "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}"
+            )
+            .0,
+            Some("resp_1".to_string())
+        );
+        assert_eq!(
+            extract_observed_ids(
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}"
+            )
+            .0,
+            Some("resp_2".to_string())
+        );
+        assert_eq!(
+            extract_observed_ids(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}"
+            )
+            .0,
+            None
+        );
+        assert_eq!(extract_observed_ids("data: [DONE]").0, None);
+        assert_eq!(extract_observed_ids("event: response.created").0, None);
+        assert_eq!(
+            extract_observed_ids("{\"id\":\"resp_3\",\"object\":\"response\",\"output\":[]}").0,
+            Some("resp_3".to_string())
+        );
+        // Tool-call observation from streamed output items.
+        let (rid, calls) = extract_observed_ids(
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"item_call\",\"type\":\"function_call\",\"call_id\":\"call_lookup\",\"name\":\"lookup_record\",\"arguments\":\"{}\"}}",
+        );
+        assert_eq!(rid, None);
+        assert_eq!(calls, vec!["call_lookup".to_string()]);
+    }
+
+    #[test]
+    fn conversation_continuation_and_tool_pairing() {
+        let mut conv = ResponsesConversations::new();
+        conv.validate_continuation(Some("resp_a")).expect("cold ok");
+        conv.register_response("resp_b");
+        conv.validate_continuation(Some("resp_b"))
+            .expect("known ok");
+        assert!(conv.validate_continuation(Some("resp_forged")).is_err());
+        conv.validate_continuation(None).expect("none ok");
+        conv.register_tool_call("call_1");
+        assert!(conv.has_tool_call("call_1"));
+        conv.complete_tool_call("call_1").expect("complete ok");
+        assert!(conv.complete_tool_call("call_1").is_err());
+        assert!(conv.complete_tool_call("call_nope").is_err());
+    }
+
+    #[test]
+    fn responses_message_shorthand_tokenizes() {
+        let packs = RulePacks::new().expect("packs");
+        let ns = Arc::new(Mutex::new(SessionNS::new()));
+        let conv = Arc::new(Mutex::new(ResponsesConversations::new()));
+        let mut request = serde_json::json!({
+            "model": "gpt-test",
+            "input": [
+                { "role": "user", "content": "contact ada@example.invalid" },
+                { "type": "message", "role": "assistant", "content": [{ "type": "input_text", "text": "billing@example.invalid" }] }
+            ]
+        });
+        let mut entries = Vec::new();
+        if let Err(e) = tokenize_responses_request(&mut request, &packs, &ns, &conv, &mut entries) {
+            panic!("shorthand tokenizes: {}", e.0);
+        }
+        let serialized = request.to_string();
+        assert!(!serialized.contains("ada@example.invalid"));
+        assert!(!serialized.contains("billing@example.invalid"));
+        assert!(serialized.contains("<Email_"));
+        assert!(!entries.is_empty());
     }
 }
